@@ -1,0 +1,31 @@
+<section class="plugin-workspace">
+    <nav class="plugin-tabs" aria-label="插件类型">
+        <button type="button" class="@(ActiveTab == "mcp" ? "active" : null)" aria-pressed="@(ActiveTab == "mcp" ? "true" : "false")"
+                @onclick="SelectMcp">MCP 服务</button>
+        <button type="button" class="@(ActiveTab == "skills" ? "active" : null)" aria-pressed="@(ActiveTab == "skills" ? "true" : "false")"
+                @onclick="SelectSkills">技能</button>
+    </nav>
+
+    @if (ActiveTab == "mcp")
+    {
+        <McpWorkspace Servers="Servers" OnSave="OnSaveMcp" />
+    }
+    else
+    {
+        <SkillsWorkspace ProjectPath="ProjectPath" Busy="Busy" OnSelect="OnSelectSkill" />
+    }
+</section>
+
+@code {
+    [Parameter] public string ActiveTab { get; set; } = "mcp";
+    [Parameter] public EventCallback<string> ActiveTabChanged { get; set; }
+    [Parameter] public IReadOnlyList<McpServerRecord> Servers { get; set; } = [];
+    [Parameter, EditorRequired] public Func<McpServerRecord, Task<McpServerRecord>> OnSaveMcp { get; set; } = default!;
+    [Parameter] public string? ProjectPath { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<SkillInfo> OnSelectSkill { get; set; }
+
+    private Task SelectMcp() => SelectTab("mcp");
+    private Task SelectSkills() => SelectTab("skills");
+    private Task SelectTab(string tab) => ActiveTabChanged.InvokeAsync(tab);
+}

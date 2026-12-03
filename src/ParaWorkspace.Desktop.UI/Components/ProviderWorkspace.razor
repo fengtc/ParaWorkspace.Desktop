@@ -1,0 +1,241 @@
+@using System.Globalization
+@inject ISecureCredentialStore Credentials
+@inject IProviderConnectionTester ProviderTester
+
+<section class="management-page">
+    <div class="page-intro">
+        <h2>模型商管理</h2>
+        <button type="button" class="primary" disabled="@busy" @onclick="AddProvider">＋ 添加模型商</button>
+    </div>
+    <div class="settings-grid provider-management">
+        <section class="settings-card">
+            <h3>模型商列表</h3>
+            @foreach (var provider in Providers)
+            {
+                <div class="provider-list-row" @key="provider.Id">
+                    <button type="button" class="provider-row mcp-row @(editing?.Id == provider.Id ? "selected" : null)"
+                            disabled="@busy" @onclick="() => OpenProvider(provider)">
+                        <span><strong>@provider.Name</strong><small>@provider.AvailableModels.Count() 个模型</small></span>
+                        @if (provider.Id == ActiveProvider?.Id)
+                        {
+                            <span class="status-pill ok">使用中</span>
+                        }
+                    </button>
+                    @if (provider.Id != ActiveProvider?.Id)
+                    {
+                        <button type="button" class="secondary-button" disabled="@busy" @onclick="() => ActivateAsync(provider)">设为当前</button>
+                    }
+                </div>
+            }
+            @if (Providers.Count == 0)
+            {
+                <p class="empty-inline">暂无模型商。</p>
+            }
+        </section>
+        <section class="settings-card">
+            <h3>@(editing is null ? "添加模型商" : "模型商配置")</h3>
+            <fieldset disabled="@busy">
+                <label>名称<input maxlength="256" @bind="name" /></label>
+                <label>接入点<input type="url" maxlength="2048" autocomplete="off" @bind="baseUrl" placeholder="https://api.openai.com/v1" /></label>
+                <label>API Key<input type="password" autocomplete="new-password" @bind="apiKey" placeholder="留空沿用当前接入点的已保存密钥" /></label>
+                <div class="provider-model-heading">
+                    <label for="provider-model-ids">模型 ID（每行一个）</label>
+                    <button type="button" class="secondary-button" @onclick="FetchModelsAsync">读取模型</button>
+                    <button type="button" class="secondary-button" @onclick="TestModelAsync" disabled="@(SelectedDefaultModel.Length == 0)">测试模型</button>
+                </div>
+                <textarea id="provider-model-ids" rows="5" spellcheck="false" @bind="modelIds" @bind:event="oninput"></textarea>
+                @if (ModelChoices.Length > 0)
+                {
+                    <section class="provider-model-mappings" aria-labelledby="provider-model-mapping-title">
+                        <h4 id="provider-model-mapping-title">模型名称映射</h4>
+                        <table>
+                            <thead>
+                                <tr><th scope="col">模型 ID</th><th scope="col">显示名称</th><th scope="col" class="model-remove-cell" aria-label="操作"></th></tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var model in ModelChoices)
+                                {
+                                    <tr @key="model">
+                                        <th scope="row" title="@model">@model</th>
+                                        <td><input maxlength="128" aria-label="@($"{model} 的显示名称")" placeholder="使用模型 ID"
+                                                   value="@aliases.GetValueOrDefault(model)"
+                                                   @oninput="args => aliases[model] = args.Value?.ToString() ?? string.Empty" /></td>
+                                        <td class="model-remove-cell">
+                                            <button type="button" class="model-remove" title="删除模型"
+                                                    aria-label="@($"删除模型 {model}")" @onclick="() => RemoveModel(model)">×</button>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </section>
+                }
+                <label>默认模型
+                    <select value="@SelectedDefaultModel" @onchange="args => defaultModel = args.Value?.ToString() ?? string.Empty">
+                        @foreach (var model in ModelChoices)
+                        {
+                            <option value="@model" title="@model">@DisplayModel(model)</option>
+                        }
+                    </select>
+                </label>
+                <label>上下文窗口（Token）<input type="number" min="0" step="1" @bind="contextWindowText" placeholder="自动" /></label>
+                <button type="button" class="primary" @onclick="SaveAsync">保存模型商</button>
+            </fieldset>
+            @if (message is not null)
+            {
+                <p class="security-note @(hasError ? "test-failure" : "test-success")" role="@(hasError ? "alert" : "status")">@message</p>
+            }
+        </section>
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyList<ProviderProfile> Providers { get; set; } = [];
+    [Parameter] public EventCallback<ProviderProfile> OnSave { get; set; }
+
+    private ProviderProfile? editing;
+    private ProviderProfile? ActiveProvider => Providers.FirstOrDefault(provider => provider.IsDefault) ?? Providers.FirstOrDefault();
+    private Guid draftId = Guid.NewGuid();
+    private string name = "", baseUrl = "", apiKey = "", modelIds = "", defaultModel = "", contextWindowText = "";
+    private string? message;
+    private bool busy, hasError;
+    private readonly Dictionary<string, string> aliases = new(StringComparer.Ordinal);
+    private string[] ModelChoices => modelIds.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+        .Distinct(StringComparer.Ordinal).ToArray();
+    private string SelectedDefaultModel => ModelChoices.Contains(defaultModel, StringComparer.Ordinal)
+        ? defaultModel : ModelChoices.FirstOrDefault() ?? "";
+    private string DisplayModel(string modelId) =>
+        aliases.GetValueOrDefault(modelId)?.Trim() is { Length: > 0 } label ? label : modelId;
+    private bool SameEndpoint => editing is not null
+        && string.Equals(editing.BaseUrl.TrimEnd('/'), baseUrl.Trim().TrimEnd('/'), StringComparison.Ordinal);
+
+    protected override void OnInitialized()
+    {
+        if (ActiveProvider is { } provider) OpenProvider(provider);
+    }
+
+    private void OpenProvider(ProviderProfile provider)
+    {
+        editing = provider;
+        draftId = provider.Id;
+        name = provider.Name;
+        baseUrl = provider.BaseUrl;
+        apiKey = "";
+        modelIds = string.Join(Environment.NewLine, provider.AvailableModels);
+        aliases.Clear();
+        foreach (var model in provider.AvailableModels)
+        {
+            if (provider.ModelAliases?.GetValueOrDefault(model) is { } label)
+                aliases[model] = label;
+        }
+        defaultModel = provider.Model;
+        contextWindowText = provider.ContextWindow > 0 ? provider.ContextWindow.ToString(CultureInfo.InvariantCulture) : "";
+        message = null;
+    }
+
+    private void AddProvider()
+    {
+        editing = null;
+        draftId = Guid.NewGuid();
+        name = baseUrl = apiKey = modelIds = defaultModel = contextWindowText = "";
+        aliases.Clear();
+        message = null;
+    }
+
+    private async Task FetchModelsAsync()
+    {
+        await RunAsync(async () =>
+        {
+            var key = string.IsNullOrWhiteSpace(apiKey) && SameEndpoint
+                ? await ProviderCredentials.ReadAsync(Credentials, editing!) : apiKey;
+            var result = await ProviderTester.ListModelsAsync(baseUrl.Trim(), key);
+            if (result.Models is not null)
+                modelIds = string.Join(Environment.NewLine, ModelChoices.Concat(result.Models).Distinct(StringComparer.Ordinal));
+            ShowMessage(result.Message, result.Models is null);
+        });
+    }
+
+    private Task TestModelAsync() => RunAsync(async () =>
+    {
+        var key = string.IsNullOrWhiteSpace(apiKey) && SameEndpoint
+            ? await ProviderCredentials.ReadAsync(Credentials, editing!) : apiKey;
+        var result = await ProviderTester.TestModelAsync(baseUrl.Trim(), SelectedDefaultModel, key);
+        ShowMessage(result.Message, !result.Success);
+    });
+
+    private void RemoveModel(string modelId)
+    {
+        var remaining = ModelChoices.Where(model => model != modelId).ToArray();
+        modelIds = string.Join(Environment.NewLine, remaining);
+        aliases.Remove(modelId);
+        defaultModel = SelectedDefaultModel;
+        message = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        var models = ModelChoices;
+        if (string.IsNullOrWhiteSpace(name) || !ProviderEndpoints.IsValid(baseUrl.Trim()))
+        {
+            ShowMessage("请填写模型商名称和有效的 HTTP(S) 接入点。", true);
+            return;
+        }
+        if (models.Length == 0 || models.Any(model => model.Length > 256 || model.Any(char.IsControl)))
+        {
+            ShowMessage("请提供有效的模型 ID，每个 ID 最多 256 个字符。", true);
+            return;
+        }
+        var displayNames = models.Select(model => (Id: model, Name: aliases.GetValueOrDefault(model)?.Trim() ?? ""))
+            .Where(model => model.Name.Length > 0).ToDictionary(model => model.Id, model => model.Name, StringComparer.Ordinal);
+        if (displayNames.Values.Any(label => label.Length > 128 || label.Any(char.IsControl)))
+        {
+            ShowMessage("显示名称最多 128 个字符，且不能包含控制字符。", true);
+            return;
+        }
+        var contextWindow = 0;
+        if (!string.IsNullOrWhiteSpace(contextWindowText) && !int.TryParse(contextWindowText,
+            NumberStyles.None, CultureInfo.InvariantCulture, out contextWindow))
+        {
+            ShowMessage("上下文窗口应为 0 或正整数。", true);
+            return;
+        }
+
+        await RunAsync(async () =>
+        {
+            var provider = new ProviderProfile(draftId, name.Trim(), baseUrl.Trim().TrimEnd('/'), SelectedDefaultModel,
+                editing?.ReasoningEffort ?? "medium", contextWindow, editing?.AutoCompact ?? true, editing?.RetryCount ?? 2,
+                editing?.IdleTimeoutSeconds ?? 600, ActiveProvider is null || ActiveProvider.Id == draftId,
+                DateTimeOffset.UtcNow, models, displayNames);
+            if (editing is not null && !SameEndpoint)
+                await ProviderCredentials.ScopeLegacyAsync(Credentials, editing);
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                await ProviderCredentials.SaveAsync(Credentials, provider, apiKey.Trim());
+            await OnSave.InvokeAsync(provider);
+            OpenProvider(provider);
+            ShowMessage("模型商已保存。");
+        });
+    }
+
+    private Task ActivateAsync(ProviderProfile provider) => RunAsync(async () =>
+    {
+        await OnSave.InvokeAsync(provider with { IsDefault = true });
+        OpenProvider(provider with { IsDefault = true });
+        ShowMessage("当前模型商已切换。");
+    });
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        message = null;
+        try { await action(); }
+        catch (Exception) { ShowMessage("操作失败，请检查接入点或本地设置后重试。", true); }
+        finally { busy = false; }
+    }
+
+    private void ShowMessage(string value, bool error = false)
+    {
+        message = value;
+        hasError = error;
+    }
+}

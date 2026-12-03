@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ParaWorkspace.Desktop.Core/ParaWorkspace.Desktop.Core.csproj" />
+    <Project Path="src/ParaWorkspace.Desktop.Infrastructure/ParaWorkspace.Desktop.Infrastructure.csproj" />
+    <Project Path="src/ParaWorkspace.Desktop.Agent/ParaWorkspace.Desktop.Agent.csproj" />
+    <Project Path="src/ParaWorkspace.Desktop.UI/ParaWorkspace.Desktop.UI.csproj" />
+    <Project Path="src/ParaWorkspace.Desktop.Maui/ParaWorkspace.Desktop.Maui.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ParaWorkspace.Desktop.Tests/ParaWorkspace.Desktop.Tests.csproj" />
+    <Project Path="tests/ParaWorkspace.Desktop.IntegrationTests/ParaWorkspace.Desktop.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

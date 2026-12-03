@@ -1,0 +1,277 @@
+@inject IJSRuntime Js
+@implements IDisposable
+
+<section class="chat-page">
+    <div class="chat-scroll" @ref="chatScroll">
+        <div class="context-strip">
+            <span>工作目录</span><strong>@(Conversation is null ? Project?.Path ?? "未选择项目" : Conversation.ProjectPath ?? "未选择项目")</strong>
+        </div>
+        @if (Messages.Count == 0 && !IsRunning)
+        {
+            <div class="welcome">
+                <div class="welcome-mark">✦</div><h2>今天要构建什么？</h2>
+                <p>连接本地项目，让 Codex 读取代码、执行命令、修改文件并给出可审阅的 Diff。</p>
+                <div class="suggestions">
+                    <button @onclick="@(() => PromptChanged.InvokeAsync("分析这个项目的结构"))">分析项目结构</button>
+                    <button @onclick="@(() => PromptChanged.InvokeAsync("运行测试并修复失败"))">运行测试并修复失败</button>
+                    <button @onclick="@(() => PromptChanged.InvokeAsync("检查最近的代码变更"))">检查最近变更</button>
+                </div>
+            </div>
+        }
+        @foreach (var message in Messages)
+        {
+            <article @key="message.Id" class="message @(message.Role == ConversationRole.User ? "from-user" : "from-agent")">
+                <div class="message-head">
+                    <span class="message-role">@(message.Role == ConversationRole.User ? "你" : "ParaWorkspace")</span>
+                    <span class="message-time">@message.CreatedAt.ToLocalTime().ToString("HH:mm")</span>
+                </div>
+                <div class="message-body">
+                    @if (message.Role == ConversationRole.Assistant)
+                    {
+                        <MarkdownContent Content="@message.Content" />
+                    }
+                    else
+                    {
+                        @message.Content
+                        @if (GetAttachmentNames(message) is { Length: > 0 } names)
+                        {
+                            <ul class="message-attachments" aria-label="消息附件">
+                                @foreach (var name in names)
+                                {
+                                    <li title="@name">@name</li>
+                                }
+                            </ul>
+                        }
+                    }
+                </div>
+            </article>
+        }
+        @if (!string.IsNullOrEmpty(StreamingText))
+        {
+            <article class="message from-agent streaming-message">
+                <div class="message-head">
+                    <span class="message-role">ParaWorkspace</span>
+                    <span class="live-indicator"><span class="spinner"></span>@ProcessingStatus</span>
+                </div>
+                <div class="message-body"><MarkdownContent Content="@StreamingText" /><span class="typing-caret"></span></div>
+            </article>
+        }
+        else if (IsRunning)
+        {
+            <div class="running" role="status"><span class="spinner"></span>@ProcessingStatus</div>
+        }
+    </div>
+    <div class="composer">
+        @if (SelectedSkill is { } skill)
+        {
+            <ul class="draft-attachments" aria-label="本轮技能"><li>
+                <span>技能 · @skill.Name</span>
+                <button type="button" aria-label="移除技能" title="移除技能" @onclick="OnRemoveSkill">×</button>
+            </li></ul>
+        }
+        @if (Attachments.Count > 0)
+        {
+            <ul class="draft-attachments" aria-label="待发送附件">
+                @foreach (var attachment in Attachments)
+                {
+                    <li @key="attachment">
+                        <span title="@attachment.Name">@attachment.Name</span>
+                        <button type="button" title="移除附件" aria-label="@($"移除附件 {attachment.Name}")"
+                                @onclick="() => OnRemoveAttachment.InvokeAsync(attachment)">×</button>
+                    </li>
+                }
+            </ul>
+        }
+        @if (ShowSlashCommands)
+        {
+            <div class="slash-menu" role="listbox" aria-label="斜杠命令">
+                @foreach (var command in FilteredCommands)
+                {
+                    <button type="button" class="slash-command" role="option" @onclick="() => SelectSlashCommand(command)">
+                        <span class="slash-command-name">/@command.Name</span>
+                        <span class="slash-command-description">@command.Description</span>
+                    </button>
+                }
+            </div>
+        }
+        <textarea data-chat-input @bind="DraftValue" @bind:event="oninput" placeholder="描述要完成的工作，输入 / 查看命令，按 Enter 发送，Shift + Enter 换行"></textarea>
+        @if (AttachmentError is not null)
+        {
+            <div class="attachment-error" role="alert">@AttachmentError</div>
+        }
+        @if (IsReadingAttachments)
+        {
+            <div class="attachment-status" role="status">正在读取附件</div>
+        }
+        <div class="composer-footer">
+            <label class="attach-control" title="添加附件">
+                <span aria-hidden="true">＋</span>
+                <InputFile @key="AttachmentInputVersion" OnChange="OnFilesSelected" multiple
+                           aria-label="添加附件" disabled="@(IsRunning || IsReadingAttachments || Attachments.Count >= AgentAttachment.MaxCount)" />
+            </label>
+            <div class="composer-options">
+                <div class="composer-group composer-permissions" role="group" aria-label="执行权限">
+                    <label class="composer-field">
+                        <span>沙箱</span>
+                        <select class="@(TurnOptions.Sandbox == SandboxPolicy.FullAccess ? "full-access" : null)" @bind="Sandbox" disabled="@IsRunning">
+                            <option value="ReadOnly">只读</option>
+                            <option value="WorkspaceWrite">工作区可写</option>
+                            <option value="FullAccess">完全访问</option>
+                        </select>
+                    </label>
+                    <label class="composer-field">
+                        <span>审批</span>
+                        <select @bind="Approval" disabled="@IsRunning">
+                            <option value="OnRequest">按需</option>
+                            <option value="Always">非受信命令</option>
+                            <option value="Never">从不</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="composer-group composer-model" role="group" aria-label="模型配置">
+                    <label class="composer-field">
+                        <span>模型</span>
+                        <select title="@SelectedModel" @bind:get="SelectedModel" @bind:set="SelectedModelChanged.InvokeAsync"
+                                disabled="@(IsRunning || string.IsNullOrEmpty(SelectedModel))">
+                            @if (string.IsNullOrEmpty(SelectedModel))
+                            {
+                                <option value="">无可用模型</option>
+                            }
+                            @foreach (var model in ModelChoices)
+                            {
+                                <option value="@model" title="@model">@ModelDisplayName(model)</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="composer-field">
+                        <span>推理</span>
+                        <select @bind="Effort" disabled="@IsRunning">
+                            <option value="Default">默认</option>
+                            <option value="Low">低</option>
+                            @if (SupportsMediumEffort)
+                            {
+                                <option value="Medium">中等</option>
+                            }
+                            <option value="High">高</option>
+                            <option value="ExtraHigh">极高</option>
+                        </select>
+                    </label>
+                </div>
+            </div>
+            <div class="composer-actions">
+                <ContextUsageBadge @key="Conversation?.Id" Usage="ContextUsage" />
+                <button type="button" class="stop @(IsRunning ? "visible" : "")" @onclick="@(() => OnStop.InvokeAsync())">■ 停止</button>
+                <button type="button" data-chat-send class="send"
+                        disabled="@(IsRunning || IsReadingAttachments || (string.IsNullOrWhiteSpace(Draft) && Attachments.Count == 0))"
+                        @onclick="@(() => OnSend.InvokeAsync())">发送 <span>↵</span></button>
+            </div>
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter] public ConversationRecord? Conversation { get; set; }
+    [Parameter] public ProjectRecord? Project { get; set; }
+    [Parameter, EditorRequired] public AgentTurnOptions TurnOptions { get; set; } = new(SandboxPolicy.WorkspaceWrite, ApprovalPolicy.OnRequest);
+    [Parameter] public EventCallback<AgentTurnOptions> TurnOptionsChanged { get; set; }
+    [Parameter] public IReadOnlyList<ConversationMessage> Messages { get; set; } = [];
+    [Parameter] public string Draft { get; set; } = "";
+    [Parameter] public string SelectedModel { get; set; } = "";
+    [Parameter] public EventCallback<string> SelectedModelChanged { get; set; }
+    [Parameter] public IEnumerable<string> ModelChoices { get; set; } = [];
+    [Parameter] public Func<string, string> ModelDisplayName { get; set; } = modelId => modelId;
+    [Parameter] public bool SupportsMediumEffort { get; set; } = true;
+    [Parameter] public string StreamingText { get; set; } = "";
+    [Parameter] public string ProcessingStatus { get; set; } = "";
+    [Parameter] public bool IsRunning { get; set; }
+    [Parameter] public ContextUsage? ContextUsage { get; set; }
+    [Parameter] public IReadOnlyList<AgentAttachment> Attachments { get; set; } = [];
+    [Parameter] public SkillInfo? SelectedSkill { get; set; }
+    [Parameter] public EventCallback OnRemoveSkill { get; set; }
+    [Parameter] public string? AttachmentError { get; set; }
+    [Parameter] public bool IsReadingAttachments { get; set; }
+    [Parameter] public int AttachmentInputVersion { get; set; }
+    [Parameter] public EventCallback<InputFileChangeEventArgs> OnFilesSelected { get; set; }
+    [Parameter] public EventCallback<AgentAttachment> OnRemoveAttachment { get; set; }
+    [Parameter] public EventCallback<string> OnDraftChanged { get; set; }
+    [Parameter] public EventCallback OnSend { get; set; }
+    [Parameter] public EventCallback OnStop { get; set; }
+    [Parameter] public EventCallback<string> OnOpenFile { get; set; }
+    [Parameter] public EventCallback<string> PromptChanged { get; set; }
+    [Parameter] public EventCallback<string> OnSlashCommand { get; set; }
+
+    private ElementReference chatScroll;
+    private Guid? renderedConversationId, renderedMessageId;
+    private string? renderedStream, renderedStatus;
+    private bool renderedRunning;
+    private DotNetObjectReference<ChatWorkspace>? replyLinks;
+    private string DraftValue { get => Draft; set => _ = OnDraftChanged.InvokeAsync(value); }
+    private static readonly SlashCommand[] SlashCommands =
+    [
+        new("mcp", "打开 MCP 服务管理"),
+        new("skills", "打开技能市场和已安装技能"),
+        new("provider", "打开模型商配置"),
+        new("diff", "打开当前项目 Diff 审阅"),
+        new("new", "新建一个对话"),
+        new("usage", "查看当前会话上下文用量"),
+        new("compact", "压缩当前会话上下文"),
+        new("goal", "查看、设置、暂停、恢复或清除会话目标（App Server 原生）"),
+        new("plan", "先制定执行计划"),
+        new("init", "初始化当前项目")
+    ];
+    private string SlashQuery => Draft.Length > 0 && Draft[0] == '/' ? Draft[1..].Trim() : "";
+    private bool ShowSlashCommands => !IsRunning && Draft.StartsWith('/') && !Draft.Contains('\n') && FilteredCommands.Any();
+    private IEnumerable<SlashCommand> FilteredCommands => SlashCommands.Where(command =>
+        string.IsNullOrWhiteSpace(SlashQuery) || command.Name.StartsWith(SlashQuery, StringComparison.OrdinalIgnoreCase));
+
+    private async Task SelectSlashCommand(SlashCommand command)
+    {
+        await OnSlashCommand.InvokeAsync(command.Name);
+    }
+
+    private sealed record SlashCommand(string Name, string Description);
+    private SandboxPolicy Sandbox { get => TurnOptions.Sandbox; set => _ = TurnOptionsChanged.InvokeAsync(TurnOptions with { Sandbox = value }); }
+    private ApprovalPolicy Approval { get => TurnOptions.Approval; set => _ = TurnOptionsChanged.InvokeAsync(TurnOptions with { Approval = value }); }
+    private ReasoningEffort Effort { get => TurnOptions.Effort; set => _ = TurnOptionsChanged.InvokeAsync(TurnOptions with { Effort = value }); }
+
+    private static string[]? GetAttachmentNames(ConversationMessage message)
+    {
+        if (message.EventType != "attachments" || message.MetadataJson is null) return null;
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<string[]>(message.MetadataJson);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            replyLinks = DotNetObjectReference.Create(this);
+            await Js.InvokeVoidAsync("paraWorkspaceBindReplyLinks", chatScroll, replyLinks);
+        }
+        var lastMessage = Messages.LastOrDefault();
+        var messageChanged = renderedMessageId != lastMessage?.Id;
+        var force = firstRender || renderedConversationId != Conversation?.Id
+            || (messageChanged && lastMessage?.Role == ConversationRole.User);
+        if (force || messageChanged || renderedStream != StreamingText
+            || renderedStatus != ProcessingStatus || renderedRunning != IsRunning)
+        {
+            renderedConversationId = Conversation?.Id;
+            renderedMessageId = lastMessage?.Id;
+            renderedStream = StreamingText;
+            renderedStatus = ProcessingStatus;
+            renderedRunning = IsRunning;
+            await Js.InvokeVoidAsync("paraWorkspaceScrollChat", chatScroll, force);
+        }
+    }
+
+    [JSInvokable]
+    public Task OpenReplyFile(string link) => OnOpenFile.InvokeAsync(link);
+
+    public void Dispose() => replyLinks?.Dispose();
+}

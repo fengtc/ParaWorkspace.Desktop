@@ -1,0 +1,12 @@
+{
+  "asOf": "2026-11-30",
+  "project": "ParaWorkspace.Desktop",
+  "version": "V0.1",
+  "status": "IN_PROGRESS",
+  "build": "PASS",
+  "tests": "PASS 2/2",
+  "windowsPublish": "PASS",
+  "realModel": "PASS",
+  "commandApproval": "PASS",
+  "remaining": ["MCP 工具端到端联调", "其他沙箱与审批组合实机回归", "内置 Runtime 公开分发验证"]
+}

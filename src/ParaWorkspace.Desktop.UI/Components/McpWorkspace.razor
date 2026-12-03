@@ -1,0 +1,93 @@
+@inject IAgentRuntime Agent
+@implements IDisposable
+<section class="management-page mcp-page">
+    <div class="page-intro mcp-page-intro"><div><span class="kicker">TOOLS</span><h2>MCP 管理</h2></div>
+        <button type="button" class="primary" @onclick="NewServer" disabled="@busy">＋ 添加服务</button></div>
+    <div class="settings-grid">
+        <section class="settings-card"><h3>服务列表</h3>
+            @if (Servers.Count == 0) { <div class="empty-inline">还没有 MCP 服务。</div> }
+            @foreach (var server in Servers)
+            {
+                <button type="button" class="provider-row mcp-row @(editing?.Id == server.Id ? "selected" : "")"
+                        @onclick="() => Select(server)" disabled="@busy"><span><strong>@server.Name</strong>
+                    <small>@server.Transport · @McpEndpoints.Display(server.Endpoint)</small></span>
+                    <span class="status-pill @(server.Enabled ? "ok" : "warn")">@(server.Enabled ? "已启用" : "已禁用")</span></button>
+            }
+        </section>
+        <section class="settings-card">
+            <div class="mcp-editor-heading">
+                <h3>@(editing is null ? "选择服务" : "服务配置")</h3>
+                @if (editing is not null)
+                {
+                    <button type="button" class="mcp-close-button" @onclick="CloseEditor" disabled="@busy" aria-label="关闭配置">×</button>
+                }
+            </div>
+            @if (editing is not null)
+            {
+                <fieldset disabled="@busy">
+                    <label>名称<input @bind="name" /></label>
+                    <label>传输方式<select @bind="transport"><option value="stdio">stdio</option><option value="http">HTTP</option><option value="sse">SSE</option></select></label>
+                    <label>命令或 URL<input @bind="endpoint" autocomplete="off" spellcheck="false" placeholder="stdio 命令，或 https://..." /></label>
+                    <label>凭据引用<input @bind="credential" placeholder="安全存储中的 Bearer 凭据名" /></label>
+                    <label class="check-line"><input type="checkbox" @bind="enabled" /> 启用服务</label>
+                    <button type="button" class="primary" @onclick="Save">保存 MCP 配置</button>
+                    <button type="button" class="secondary-button" @onclick="TestAsync" disabled="@(!CanTest)">测试已保存配置</button>
+                </fieldset>
+                @if (status is not null) { <p role="status">@status</p> }
+            }
+            else { <div class="empty-inline">从左侧选择服务，或添加新的服务。</div> }
+        </section>
+    </div>
+</section>
+@code {
+    [Parameter] public IReadOnlyList<McpServerRecord> Servers { get; set; } = [];
+    [Parameter, EditorRequired] public Func<McpServerRecord, Task<McpServerRecord>> OnSave { get; set; } = default!;
+    private readonly CancellationTokenSource lifetime = new();
+    private McpServerRecord? editing;
+    private string name = "", transport = "stdio", endpoint = "", credential = "";
+    private string? status;
+    private bool busy, enabled;
+    private bool CanTest => editing is { Enabled: true } && Servers.Any(s => s.Id == editing.Id)
+        && name == editing.Name && transport == editing.Transport && endpoint == McpEndpoints.Display(editing.Endpoint)
+        && credential == (editing.CredentialReference ?? "") && enabled == editing.Enabled;
+
+    private void Select(McpServerRecord server)
+    {
+        editing = server; name = server.Name; transport = server.Transport;
+        endpoint = McpEndpoints.Display(server.Endpoint); credential = server.CredentialReference ?? "";
+        enabled = server.Enabled; status = null;
+    }
+    private void NewServer() => Select(new(Guid.NewGuid(), "新 MCP 服务", "stdio", "", false, null, DateTimeOffset.UtcNow));
+    private void CloseEditor()
+    {
+        editing = null;
+        status = null;
+    }
+    private async Task Save()
+    {
+        if (editing is null || busy) return;
+        busy = true;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(endpoint)) { status = "请填写名称和连接入口。"; return; }
+            var savedEndpoint = endpoint == McpEndpoints.Display(editing.Endpoint) ? editing.Endpoint : endpoint.Trim();
+            var row = editing with { Name = name.Trim(), Transport = transport, Endpoint = savedEndpoint, Enabled = enabled,
+                CredentialReference = string.IsNullOrWhiteSpace(credential) ? null : credential.Trim() };
+            Select(await OnSave(row));
+            status = "已保存。";
+        }
+        catch (Exception) { status = "保存失败，请检查地址和安全存储。"; }
+        finally { busy = false; }
+    }
+    private async Task TestAsync()
+    {
+        if (!CanTest || busy) return;
+        busy = true;
+        status = "正在连接并读取工具列表…";
+        try { status = await Agent.TestMcpAsync(editing!, lifetime.Token); }
+        catch (OperationCanceledException) { status = "工具发现已取消或超时。"; }
+        catch (Exception) { status = "工具发现失败，请检查连接配置。"; }
+        finally { busy = false; }
+    }
+    public void Dispose() { lifetime.Cancel(); lifetime.Dispose(); }
+}

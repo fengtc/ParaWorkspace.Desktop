@@ -1,0 +1,146 @@
+@inject ISkillHubCatalog Hub
+@inject ISkillsCatalog Local
+@implements IDisposable
+
+<section class="management-page skills-page">
+    <div class="skills-toolbar">
+        <div class="skills-switch" aria-label="技能来源">
+            <button aria-pressed="@(market ? "true" : "false")" @onclick="() => SwitchAsync(true)">SkillHub 市场</button>
+            <button aria-pressed="@(market ? "false" : "true")" @onclick="() => SwitchAsync(false)">已安装</button>
+        </div>
+        @if (market)
+        {
+            <form class="skills-search" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+                <input type="search" aria-label="搜索 SkillHub 技能" placeholder="搜索技能" @bind="query" @bind:event="oninput" />
+                <button class="secondary-button" type="submit">搜索</button>
+            </form>
+        }
+    </div>
+    @if (error is not null)
+    {
+        <div class="skills-status" role="alert">@error <button class="ghost-button" @onclick="RetryAsync">重新加载</button></div>
+    }
+    @if (loading)
+    {
+        <p class="skills-status" role="status">正在读取技能…</p>
+    }
+    else if (market && result is not null)
+    {
+        <div class="skills-meta"><span>评分排行 · @result.Total.ToString("N0") 个技能</span>
+            <div class="skills-pager">
+                <button type="button" title="上一页" aria-label="上一页" disabled="@(page <= 1)" @onclick="() => LoadAsync(page - 1)">‹</button>
+                <span>@(page) / @Math.Max(1, (int)Math.Ceiling(result.Total / (double)PageSize))</span>
+                <button type="button" title="下一页" aria-label="下一页" disabled="@(page * PageSize >= result.Total)" @onclick="() => LoadAsync(page + 1)">›</button>
+            </div>
+        </div>
+        @if (result.Items.Count == 0) { <p class="empty-inline">没有找到匹配的技能。</p> }
+        @foreach (var entry in result.Items)
+        {
+            <article class="skills-row" @key="(entry.Namespace, entry.Slug)">
+                <div><h3>@entry.Name</h3><small>@entry.Namespace / @entry.Slug @entry.Version</small>
+                    <p>@entry.Description</p></div>
+                <div class="skills-row-actions">
+                    @if (entry.Score is { } score) { <small>评分 @score.ToString("N0")</small> }
+                    <button class="secondary-button" disabled="@(Busy || installing is not null)" @onclick="() => PickAsync(entry)">
+                        @(installing == entry ? "正在准备…" : Hub.IsInstalled(entry) ? "使用已安装版本" : "安装并使用")
+                    </button>
+                </div>
+            </article>
+        }
+    }
+    else if (!market)
+    {
+        @if (installed.Count == 0 && error is null) { <p class="empty-inline">尚未发现本地技能。</p> }
+        @foreach (var skill in installed)
+        {
+            <article class="skills-row" @key="skill.FilePath"><div><h3>@skill.Name</h3><p>@LocalizedDescription(skill)</p><small>@skill.Directory</small></div>
+                <button class="secondary-button" disabled="@Busy" @onclick="() => OnSelect.InvokeAsync(skill)">用于对话</button></article>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public string? ProjectPath { get; set; }
+    [Parameter] public EventCallback<SkillInfo> OnSelect { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    private const int PageSize = 20;
+    private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? request;
+    private bool market = true, loading;
+    private int page = 1;
+    private string query = "", keyword = "";
+    private string? error;
+    private HubSkillPage? result;
+    private HubSkill? installing;
+    private IReadOnlyList<SkillInfo> installed = [];
+
+    protected override Task OnInitializedAsync() => LoadAsync(1);
+
+    private async Task SwitchAsync(bool showMarket)
+    {
+        if (market == showMarket || installing is not null) return;
+        market = showMarket;
+        await LoadAsync(page);
+    }
+
+    private Task SearchAsync() { keyword = query.Trim(); return LoadAsync(1); }
+    private Task RetryAsync() => LoadAsync(page);
+
+    private async Task LoadAsync(int number)
+    {
+        request?.Cancel();
+        using var next = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        request = next;
+        error = null;
+        loading = true;
+        page = number;
+        result = null;
+        try
+        {
+            if (market)
+            {
+                var batch = await Hub.SearchAsync(keyword, number, PageSize, next.Token);
+                if (!next.IsCancellationRequested) result = batch;
+            }
+            else installed = await Local.DiscoverAsync(ProjectPath, next.Token);
+        }
+        catch (OperationCanceledException) when (next.IsCancellationRequested) { }
+        catch (Exception ex) { if (!next.IsCancellationRequested) error = $"读取技能失败。{ex.Message}"; }
+        finally { if (request == next) { request = null; loading = false; } }
+    }
+
+    private async Task PickAsync(HubSkill entry)
+    {
+        if (Busy || installing is not null) return;
+        installing = entry;
+        error = null;
+        var token = lifetime.Token;
+        try
+        {
+            var skill = await Hub.InstallAsync(entry, token);
+            if (!token.IsCancellationRequested) await OnSelect.InvokeAsync(skill);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { error = $"无法使用「{entry.Name}」。{ex.Message}"; }
+        finally { installing = null; }
+    }
+
+    private static string LocalizedDescription(SkillInfo skill)
+    {
+        if (skill.Description.Any(c => c >= '\u4e00' && c <= '\u9fff')) return skill.Description;
+        return skill.Name.ToLowerInvariant() switch
+        {
+            "imagegen" => "使用图像生成工具创建或编辑图像。",
+            "openai-docs" => "查询和使用 OpenAI 官方文档。",
+            "skill-creator" => "创建或更新 Codex 技能。",
+            "skill-installer" => "安装和管理 Codex 技能。",
+            "review-agent" => "审查代码并发现潜在问题。",
+            "agents-sdk" => "构建、调试或审查 Cloudflare Agents SDK 应用。",
+            "cloudflare" => "发现并选择适合应用的 Cloudflare 产品。",
+            "durable-objects" => "构建、调试或审查 Cloudflare Durable Objects。",
+            _ => $"已安装技能「{skill.Name}」，可在对话中使用。"
+        };
+    }
+
+    public void Dispose() { lifetime.Cancel(); lifetime.Dispose(); }
+}

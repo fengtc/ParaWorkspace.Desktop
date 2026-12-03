@@ -1,0 +1,67 @@
+@using System.Globalization
+
+<div class="context-usage" @onkeydown="HandleKey">
+    <button type="button" class="context-usage-trigger" title="上下文用量" aria-label="上下文用量"
+            aria-expanded="@(isOpen ? "true" : "false")" @ref="trigger" @onclick="Toggle">
+        <span class="context-usage-ring" style="@RingStyle" aria-hidden="true"></span>
+    </button>
+    @if (isOpen)
+    {
+        <section class="context-usage-popover" aria-label="上下文用量">
+            <header>
+                <h2>上下文用量</h2>
+                <button type="button" class="context-usage-close" aria-label="关闭上下文用量" @onclick="Close">×</button>
+            </header>
+            @if (Usage is { } usage)
+            {
+                <div class="context-usage-total">
+                    @if (usage.UsedPercent is { } percent)
+                    {
+                        <strong>@percent.ToString("0.0", CultureInfo.InvariantCulture)%</strong>
+                        <span>已用 @Number(usage.UsedTokens) / @Number(usage.ContextWindow!.Value)</span>
+                    }
+                    else
+                    {
+                        <strong>@Number(usage.UsedTokens)</strong>
+                        <span>Token · 上限未报告</span>
+                    }
+                </div>
+                @if (usage.ContextWindow is > 0)
+                {
+                    <progress value="@Math.Clamp(usage.UsedTokens, 0, usage.ContextWindow.Value)"
+                              max="@usage.ContextWindow.Value" aria-label="已用上下文"></progress>
+                }
+                <dl>
+                    <dt>输入</dt><dd>@Number(usage.InputTokens)</dd>
+                    <dt class="context-usage-sub">其中缓存命中</dt><dd class="context-usage-sub">@Number(usage.CachedInputTokens)</dd>
+                    <dt>输出</dt><dd>@Number(usage.OutputTokens)</dd>
+                    <dt class="context-usage-sub">其中推理输出</dt><dd class="context-usage-sub">@Number(usage.ReasoningOutputTokens)</dd>
+                </dl>
+                <footer>最近一次模型请求 · Token</footer>
+            }
+            else
+            {
+                <p class="context-usage-empty">本会话暂无用量数据。</p>
+            }
+        </section>
+    }
+</div>
+
+@code {
+    [Parameter] public ContextUsage? Usage { get; set; }
+
+    private bool isOpen;
+    private ElementReference trigger;
+    private string RingStyle => $"--context-used: {Math.Clamp(Usage?.UsedPercent ?? 0, 0, 100).ToString("0.##", CultureInfo.InvariantCulture)}%";
+    private static string Number(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
+
+    private void Toggle() => isOpen = !isOpen;
+
+    private async Task Close()
+    {
+        isOpen = false;
+        await trigger.FocusAsync();
+    }
+
+    private Task HandleKey(KeyboardEventArgs args) => isOpen && args.Key == "Escape" ? Close() : Task.CompletedTask;
+}

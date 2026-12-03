@@ -1,0 +1,1 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Library</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include="..\ParaWorkspace.Desktop.Tests\ParaWorkspace.Desktop.Tests.csproj" /></ItemGroup></Project>

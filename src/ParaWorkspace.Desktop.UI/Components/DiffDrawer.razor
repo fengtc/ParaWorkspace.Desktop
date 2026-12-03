@@ -1,0 +1,228 @@
+@using System.Text.RegularExpressions
+@inject IProjectDiffService Diff
+@implements IDisposable
+
+<section id="project-diff" class="diff-drawer" aria-labelledby="project-diff-title" @onkeydown="HandleKey">
+    <header class="diff-header">
+        <div class="diff-heading">
+            <h2 id="project-diff-title">Diff 审阅</h2>
+            @if (ProjectPath is not null)
+            {
+                <div class="diff-project" title="@ProjectPath">@ProjectPath</div>
+            }
+        </div>
+        <button type="button" class="diff-icon" title="刷新变更" aria-label="刷新变更"
+                disabled="@(ProjectPath is null || isLoading)" @onclick="RefreshAsync">↻</button>
+        <button type="button" class="diff-icon" title="关闭 Diff" aria-label="关闭 Diff" @ref="closeButton" @onclick="OnClose">×</button>
+    </header>
+
+    @if (error is not null)
+    {
+        <p class="diff-state" role="alert">@error</p>
+    }
+    else if (isLoading)
+    {
+        <p class="diff-state" role="status">正在读取 Git 变更…</p>
+    }
+    else if (ProjectPath is null)
+    {
+        <p class="diff-state">请在侧栏选择项目。</p>
+    }
+    else if (changes.Count == 0)
+    {
+        <p class="diff-state">当前没有未提交的变更。</p>
+    }
+    else
+    {
+        <nav class="diff-files" aria-label="变更文件">
+            @foreach (var group in changes.GroupBy(change => change.Scope))
+            {
+                <div class="diff-file-group">
+                    <h3>@ScopeLabel(group.Key) <span>@group.Count()</span></h3>
+                    @foreach (var change in group)
+                    {
+                        var label = change.OldPath is null ? change.Path : $"{change.OldPath} → {change.Path}";
+                        <button type="button" @key="change" title="@label" aria-pressed="@(selected == change ? "true" : "false")"
+                                class="diff-file @(selected == change ? "selected" : null)" @onclick="() => SelectAsync(change)">
+                            <span class="diff-status" data-status="@change.Status[0]">@change.Status[0]</span>
+                            <span class="diff-filename">@label</span>
+                        </button>
+                    }
+                </div>
+            }
+        </nav>
+        @if (selected is not null)
+        {
+            <div class="diff-file-heading">
+                <strong title="@selected.Path">@selected.Path</strong>
+                <span>@ScopeLabel(selected.Scope)</span>
+            </div>
+        }
+        @if (patchError is not null)
+        {
+            <p class="diff-state" role="alert">@patchError</p>
+        }
+        else if (isLoadingPatch)
+        {
+            <p class="diff-state" role="status">正在读取文件 Diff…</p>
+        }
+        else if (rows.Count == 0)
+        {
+            <p class="diff-state">此文件没有可显示的差异。</p>
+        }
+        else
+        {
+            <div class="diff-code" tabindex="0" role="region" aria-label="文件差异">
+                @foreach (var row in rows)
+                {
+                    <div class="diff-line @row.Kind">
+                        <span class="diff-line-number" aria-hidden="true">@row.OldNumber</span>
+                        <span class="diff-line-number" aria-hidden="true">@row.NewNumber</span>
+                        <code>@row.Text</code>
+                    </div>
+                }
+                @if (isTruncated)
+                {
+                    <p class="diff-state">此 Diff 较大，已截断预览。</p>
+                }
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public string? ProjectPath { get; set; }
+    [Parameter] public int Revision { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private static readonly Regex HunkHeader = new(@"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", RegexOptions.CultureInvariant);
+    private sealed record DiffLine(string Text, string Kind, int? OldNumber, int? NewNumber);
+    private IReadOnlyList<GitChange> changes = [];
+    private IReadOnlyList<DiffLine> rows = [];
+    private GitChange? selected;
+    private string? error, patchError;
+    private bool isLoading, isLoadingPatch, isTruncated;
+    private int lastRevision = -1;
+    private CancellationTokenSource? activeLoad;
+    private ElementReference closeButton;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (lastRevision == Revision) return;
+        lastRevision = Revision;
+        await RefreshAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await closeButton.FocusAsync();
+    }
+
+    private Task HandleKey(KeyboardEventArgs args) => args.Key == "Escape" ? OnClose.InvokeAsync() : Task.CompletedTask;
+
+    private async Task RefreshAsync()
+    {
+        if (ProjectPath is not { } path) return;
+        using var load = BeginLoad();
+        isLoading = true;
+        error = null;
+        try
+        {
+            changes = await Diff.ListChangesAsync(path, load.Token);
+            load.Token.ThrowIfCancellationRequested();
+            selected = changes.FirstOrDefault(change => change == selected) ?? changes.FirstOrDefault();
+            isLoading = false;
+            await LoadPatchAsync(path, load.Token);
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        catch (InvalidOperationException ex)
+        {
+            if (!load.IsCancellationRequested) error = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(activeLoad, load))
+            {
+                activeLoad = null;
+                isLoading = false;
+            }
+        }
+    }
+
+    private async Task SelectAsync(GitChange change)
+    {
+        if (ProjectPath is not { } path) return;
+        using var load = BeginLoad();
+        selected = change;
+        try { await LoadPatchAsync(path, load.Token); }
+        finally { if (ReferenceEquals(activeLoad, load)) activeLoad = null; }
+    }
+
+    private async Task LoadPatchAsync(string path, CancellationToken ct)
+    {
+        rows = [];
+        patchError = null;
+        isLoadingPatch = selected is not null;
+        if (selected is null) return;
+        try
+        {
+            var patch = await Diff.ReadPatchAsync(path, selected, ct);
+            ct.ThrowIfCancellationRequested();
+            rows = FormatPatch(patch.Text).Take(2501).ToArray();
+            isTruncated = patch.IsTruncated || rows.Count > 2500;
+            if (rows.Count > 2500) rows = rows.Take(2500).ToArray();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (InvalidOperationException ex)
+        {
+            if (!ct.IsCancellationRequested) patchError = ex.Message;
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested) isLoadingPatch = false;
+        }
+    }
+
+    private CancellationTokenSource BeginLoad()
+    {
+        activeLoad?.Cancel();
+        return activeLoad = new CancellationTokenSource();
+    }
+
+    private static IEnumerable<DiffLine> FormatPatch(string patch)
+    {
+        var oldLine = 0;
+        var newLine = 0;
+        var inHunk = false;
+        using var reader = new StringReader(patch);
+        while (reader.ReadLine() is { } line)
+        {
+            var match = HunkHeader.Match(line);
+            if (match.Success)
+            {
+                oldLine = int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                newLine = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+                inHunk = true;
+                yield return new(line, "hunk", null, null);
+                continue;
+            }
+            if (line.StartsWith("diff --git ", StringComparison.Ordinal)) inHunk = false;
+            yield return (inHunk, line.FirstOrDefault()) switch
+            {
+                (true, '+') => new(line, "added", null, newLine++),
+                (true, '-') => new(line, "removed", oldLine++, null),
+                (true, ' ') => new(line, "context", oldLine++, newLine++),
+                _ => new(line, "metadata", null, null)
+            };
+        }
+    }
+
+    private static string ScopeLabel(GitChangeScope scope) => scope switch
+    {
+        GitChangeScope.Staged => "已暂存",
+        GitChangeScope.Untracked => "未跟踪",
+        _ => "未暂存"
+    };
+
+    public void Dispose() => activeLoad?.Cancel();
+}

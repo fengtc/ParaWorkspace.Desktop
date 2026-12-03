@@ -1,0 +1,102 @@
+@inject IProjectFileService Files
+@inject IJSRuntime Js
+@implements IDisposable
+
+<section class="diff-drawer" aria-labelledby="file-preview-title" @onkeydown="HandleKey">
+    <header class="diff-header">
+        <div class="diff-heading">
+            <h2 id="file-preview-title">文件预览</h2>
+            @if (preview is not null)
+            {
+                <div class="diff-project" title="@preview.RelativePath">
+                    @preview.RelativePath
+                    @if (preview.FocusLine is { } line)
+                    {
+                        <span> · 第 @line 行</span>
+                    }
+                </div>
+            }
+        </div>
+        <button type="button" class="diff-icon" title="关闭预览" aria-label="关闭预览" @ref="closeButton" @onclick="OnClose">×</button>
+    </header>
+
+    @if (error is not null)
+    {
+        <p class="diff-state" role="alert">@error</p>
+    }
+    else if (preview is null)
+    {
+        <p class="diff-state" role="status">正在读取文件…</p>
+    }
+    else if (preview.Lines.Count == 0)
+    {
+        <p class="diff-state">文件为空。</p>
+    }
+    else
+    {
+        <div class="diff-code preview-code" tabindex="0" role="region" aria-label="文件内容" @ref="codePane">
+            @for (var index = 0; index < preview.Lines.Count; index++)
+            {
+                var lineNumber = preview.StartLine + index;
+                <div class="diff-line @(lineNumber == preview.FocusLine ? "preview-target-line" : null)">
+                    <span class="diff-line-number" aria-hidden="true">@lineNumber</span>
+                    <code>@preview.Lines[index]</code>
+                </div>
+            }
+            @if (preview.HasMore)
+            {
+                <p class="diff-state">仅显示此处的 200 行预览。</p>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public string? ProjectPath { get; set; }
+    [Parameter, EditorRequired] public string Link { get; set; } = "";
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly CancellationTokenSource load = new();
+    private LinkedFilePreview? preview;
+    private string? error;
+    private ElementReference closeButton, codePane;
+    private bool positioned;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (ProjectPath is null)
+        {
+            error = "请先选择文件所在的项目。";
+            return;
+        }
+
+        try
+        {
+            preview = await Files.ReadLinkedFileAsync(ProjectPath, Link, load.Token);
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        catch (InvalidOperationException ex) { error = ex.Message; }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            error = "文件不存在或无法读取。";
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await closeButton.FocusAsync();
+        if (!positioned && preview?.FocusLine is not null)
+        {
+            positioned = true;
+            await Js.InvokeVoidAsync("paraWorkspacePositionFileLine", codePane);
+        }
+    }
+
+    private Task HandleKey(KeyboardEventArgs args) => args.Key == "Escape" ? OnClose.InvokeAsync() : Task.CompletedTask;
+
+    public void Dispose()
+    {
+        load.Cancel();
+        load.Dispose();
+    }
+}

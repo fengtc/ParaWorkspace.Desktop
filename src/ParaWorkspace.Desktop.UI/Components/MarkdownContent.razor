@@ -1,0 +1,7 @@
+@using Markdig
+@((MarkupString)Markdown.ToHtml(Content ?? string.Empty, Pipeline))
+
+@code {
+    [Parameter] public string? Content { get; set; }
+    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().DisableHtml().UseAdvancedExtensions().Build();
+}

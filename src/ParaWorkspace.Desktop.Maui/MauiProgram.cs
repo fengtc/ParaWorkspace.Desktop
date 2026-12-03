@@ -29,6 +29,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<IProjectPicker, WindowsProjectPicker>();
         return builder.Build();
     }
+
 }
 
 public sealed class WindowsProjectPicker : IProjectPicker

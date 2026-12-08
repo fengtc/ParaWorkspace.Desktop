@@ -21,7 +21,7 @@ public sealed class ProjectFileService : IProjectFileService
     }
     public async Task<FilePreview?> ReadTextFileAsync(string root, string relativePath, CancellationToken ct = default)
     {
-        var fullRoot = Path.GetFullPath(root); var full = Path.GetFullPath(Path.Combine(fullRoot, relativePath)); if (!full.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(full)) return null; if (!TextExtensions.Contains(Path.GetExtension(full))) return null;
+        var fullRoot = Path.GetFullPath(root); var full = Path.GetFullPath(Path.Combine(fullRoot, relativePath)); if (!full.StartsWith(fullRoot + Path.DirectorySeparatorChar, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || !File.Exists(full)) return null; if (!TextExtensions.Contains(Path.GetExtension(full))) return null;
         var content = await File.ReadAllTextAsync(full, ct); return new(Path.GetRelativePath(fullRoot, full), new FileInfo(full).Length, false, content.Length > 20_000 ? content[..20_000] : content);
     }
 
@@ -94,5 +94,17 @@ public sealed class ProjectFileService : IProjectFileService
 
         return new(relative, lines.Take(MaxPreviewLines).ToArray(), firstLine, requestedLine, lines.Count > MaxPreviewLines);
     }
-    public Task OpenInExplorerAsync(string path, CancellationToken ct = default) { if (!Directory.Exists(path) && !File.Exists(path)) throw new FileNotFoundException(path); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = OperatingSystem.IsWindows() ? "explorer.exe" : "xdg-open", Arguments = OperatingSystem.IsWindows() ? $"\"{path}\"" : $"\"{path}\"", UseShellExecute = true }); return Task.CompletedTask; }
+    public Task OpenInExplorerAsync(string path, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!Directory.Exists(path) && !File.Exists(path)) throw new FileNotFoundException(path);
+        var opener = OperatingSystem.IsWindows() ? "explorer.exe"
+            : OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst() ? "/usr/bin/open" : "xdg-open";
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(opener)
+        {
+            ArgumentList = { Path.GetFullPath(path) },
+            UseShellExecute = false
+        });
+        return Task.CompletedTask;
+    }
 }

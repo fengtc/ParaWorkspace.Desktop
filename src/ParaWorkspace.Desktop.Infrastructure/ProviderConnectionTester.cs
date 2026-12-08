@@ -1,13 +1,14 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ParaWorkspace.Desktop.Core;
 
 namespace ParaWorkspace.Desktop.Infrastructure;
 
 public sealed class ProviderConnectionTester(IHttpClientFactory clients) : IProviderConnectionTester
 {
-    public async Task<(bool Success, string Message)> TestModelAsync(string baseUrl, string model, string? apiKey, CancellationToken ct = default)
+    public async Task<(bool Success, string Message)> TestModelAsync(string baseUrl, string model, string? apiKey, CancellationToken ct = default, ReasoningMode mode = ReasoningMode.Auto)
     {
         if (!ProviderEndpoints.IsValid(baseUrl) || string.IsNullOrWhiteSpace(model))
             return (false, "请填写有效的接入点并选择模型。");
@@ -16,7 +17,13 @@ public sealed class ProviderConnectionTester(IHttpClientFactory clients) : IProv
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl.Trim().TrimEnd('/') + "/responses");
-            request.Content = JsonContent.Create(new { model, input = new[] { new { role = "user", content = "Reply OK." } }, stream = true, store = false });
+            var body = new JsonObject
+            {
+                ["model"] = model, ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Reply OK." }), ["stream"] = true, ["store"] = false
+            };
+            if (ModelReasoning.Resolve(model, mode, ReasoningEffort.Default).ResponsesEffort is { } effort)
+                body["reasoning"] = new JsonObject { ["effort"] = effort };
+            request.Content = JsonContent.Create(body);
             if (!string.IsNullOrWhiteSpace(apiKey)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
             using var client = clients.CreateClient("provider-test");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);

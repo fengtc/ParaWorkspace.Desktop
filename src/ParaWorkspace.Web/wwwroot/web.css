@@ -1,0 +1,17 @@
+.web-controls { display:flex; align-items:center; justify-content:flex-end; gap:1rem; height:32px; padding:0 16px; background:#20262d; color:#edf1f4 }
+.web-controls button { color:inherit; background:none; border:0; cursor:pointer; font-size:13px }
+#web-menu { display:none }
+.web-host .desktop-shell { min-height:calc(100dvh - 32px) }
+.web-host .chat-page { height:calc(100dvh - 106px) }
+@media(max-width:900px) {
+    #web-menu { display:block; margin-right:auto }
+    .web-host .desktop-shell { grid-template-columns:minmax(0,1fr) }
+    .web-host .sidebar { display:none }
+    .web-host.menu-open .sidebar { display:flex; position:fixed; inset:32px auto 0 0; z-index:6; width:min(280px,90vw); overflow-y:auto }
+    .web-host .sidebar .collapse { display:none }
+    .web-host .sidebar:not(.collapsed) .brand span:not(.brand-mark),
+    .web-host .sidebar:not(.collapsed) .new-chat span:last-child,
+    .web-host .sidebar:not(.collapsed) .nav-link span:last-child,
+    .web-host .sidebar:not(.collapsed) .sidebar-footer span:last-child { display:inline }
+    .web-host .sidebar:not(.collapsed) .sidebar-section { display:grid }
+}

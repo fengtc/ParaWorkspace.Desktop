@@ -1,12 +1,30 @@
 @inject IWorkspaceRepository Repository
 @inject IAgentRuntime Agent
+@inject AgentRuntimeRegistry AgentRegistry
+@inject AgentRunCoordinator RunCoordinator
+@inject IWorkspaceExecutionService WorkspaceExecution
 @inject IProjectFileService Files
 @inject IProjectPicker ProjectPicker
 @inject IJSRuntime Js
 @implements IAsyncDisposable
 
-<div class="desktop-shell @(darkMode ? "dark" : "")">
-    <aside class="sidebar @(sidebarCollapsed ? "collapsed" : "")" inert="@(commandApproval is not null)">
+<div>
+    @if (initializationError is not null)
+    {
+        <section class="startup-error" role="alert">
+            <h2>ParaWorkspace 启动失败</h2>
+            <p>@initializationError</p>
+            <button type="button" class="primary" @onclick="InitializeAsync">重试</button>
+        </section>
+    }
+    else if (!initialized)
+    {
+        <section class="startup-loading" role="status">正在加载 ParaWorkspace…</section>
+    }
+    else
+    {
+    <div class="desktop-shell @(darkMode ? "dark" : "")">
+    <aside class="sidebar @(sidebarCollapsed ? "collapsed" : "")" inert="@(commandApproval is not null || userInputRequest is not null)">
         <div class="brand"><span class="brand-mark">P</span>@if (!sidebarCollapsed) { <span>ParaWorkspace</span> }<button class="collapse" @onclick="ToggleSidebar">@(sidebarCollapsed ? "›" : "‹")</button></div>
         <button type="button" class="new-chat" @onclick="NewConversation"><span>＋</span>@if (!sidebarCollapsed) { <span>新建对话</span> }</button>
         <nav class="nav-list">
@@ -15,14 +33,41 @@
                 <button type="button" class="nav-link @(page == item.Key ? "active" : "")" @onclick="() => Navigate(item.Key)"><span>@item.Icon</span>@if (!sidebarCollapsed) { <span>@item.Label</span> }</button>
                 @if (item.Key == "chat" && !sidebarCollapsed)
                 {
-                    <div class="sidebar-section project-tree"><button type="button" class="nav-link" title="新建项目" @onclick="OpenNewProjectDialog"><span>＋</span><span>项目</span></button>@foreach (var project in projects.Take(8)) { <div class="project-group"><div class="project-header"><button type="button" class="project-new-session" title="新建会话" @onclick="() => NewConversationFor(project)">＋</button><button type="button" class="project-link @(selectedProject?.Id == project.Id ? "selected" : "")" @onclick="() => ToggleProjectFromHeader(project)"><span class="folder">▱</span><span>@project.Name</span></button><button type="button" class="project-edit" title="编辑项目" @onclick="() => OpenEditProjectDialog(project)">✎</button></div>@if (IsProjectExpanded(project)) { <div class="project-children">@foreach (var conversation in conversations.Where(x => string.Equals(x.ProjectPath, project.Path, StringComparison.OrdinalIgnoreCase)).Take(8)) { <div class="conversation-row"><button type="button" class="conversation-link @(selectedConversation?.Id == conversation.Id ? "selected" : "")" @onclick="() => OpenConversation(conversation)">@conversation.Title</button><button type="button" class="conversation-edit" title="编辑会话名称" @onclick="() => OpenSessionDialog(conversation)">✎</button><button type="button" class="conversation-delete" title="删除会话" @onclick="() => DeleteConversation(conversation)">×</button></div>}</div>}</div>}</div>
+                    <div class="sidebar-section project-tree">
+                        <button type="button" class="nav-link" title="新建项目" @onclick="OpenNewProjectDialog"><span>＋</span><span>项目</span></button>
+                        @foreach (var project in projects.Take(8))
+                        {
+                            <div class="project-group">
+                                <div class="project-header">
+                                    <button type="button" class="project-new-session" title="新建会话" @onclick="() => NewConversationFor(project)">＋</button>
+                                    <button type="button" class="project-link @(selectedProject?.Id == project.Id ? "selected" : "")" @onclick="() => ToggleProjectFromHeader(project)">
+                                        <span class="folder">▱</span><span>@project.Name</span>
+                                    </button>
+                                    <button type="button" class="project-edit" title="编辑项目" @onclick="() => OpenEditProjectDialog(project)">✎</button>
+                                </div>
+                                @if (IsProjectExpanded(project))
+                                {
+                                    <div class="project-children">
+                                        @foreach (var conversation in conversations.Where(x => string.Equals(x.ProjectPath, project.Path, StringComparison.OrdinalIgnoreCase)).OrderByDescending(x => x.UpdatedAt).Take(8))
+                                        {
+                                            <div class="conversation-row">
+                                                <button type="button" class="conversation-link @(selectedConversation?.Id == conversation.Id ? "selected" : "")" @onclick="() => OpenConversation(conversation)">@conversation.Title</button>
+                                                <button type="button" class="conversation-edit" title="编辑会话名称" @onclick="() => OpenSessionDialog(conversation)">✎</button>
+                                                <button type="button" class="conversation-delete" title="删除会话" @onclick="() => DeleteConversation(conversation)">×</button>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
                 }
             }
         </nav>
         <button type="button" class="sidebar-footer settings-trigger" title="设置" aria-label="设置" @onclick="@(() => Navigate("settings"))"><span class="runtime-dot @(runtime.IsConfigured ? "ready" : "offline")"></span>@if (!sidebarCollapsed) { <span>设置</span> }</button>
     </aside>
 
-    <main class="main-area" inert="@(commandApproval is not null)">
+    <main class="main-area" inert="@(commandApproval is not null || userInputRequest is not null)">
         @if (sendError is not null) { <p role="alert">@sendError</p> }
         <header class="topbar">
             <div><span class="kicker">@(page == "chat" ? "WORKSPACE" : page.ToUpperInvariant())</span><h1>@PageTitle</h1></div>
@@ -40,14 +85,17 @@
         @if (page == "chat")
         {
             <ChatWorkspace SelectedSkill="draftSkill" OnRemoveSkill="ClearSkill" Conversation="selectedConversation" Project="selectedProject" Messages="messages"
-                           Draft="@draft" ModelChoices="ModelChoices" ModelDisplayName="ModelDisplayName"
-                           SelectedModel="@ComposerModel" SelectedModelChanged="SelectModel"
-                           SupportsMediumEffort="SupportsMediumEffort"
+                           SelectedAgents="selectedAgentKinds" OnAgentSelectionChanged="SetAgentSelection" ComparisonTabs="comparisonTabs" OnSelectComparisonTab="SelectComparisonTab" OnCloseComparisonTab="CloseComparisonTab"
+                           WorkspaceMode="workspaceMode" WorkspaceModeChanged="SetWorkspaceMode"
+                           WorkingDirectory="@DisplayWorkingDirectory"
+                           Draft="@draft"
+                           ModelChoices="@ModelChoices" ModelDisplayName="ModelDisplayName" SelectedModel="@ComposerModel" SelectedModelChanged="SelectModel"
+                           ReasoningMode="@ComposerReasoningMode"
                            @bind-TurnOptions="turnOptions" StreamingText="@streamingText" ProcessingStatus="@processingStatus"
                            IsRunning="isRunning" ContextUsage="SelectedContextUsage" Attachments="draftAttachments" AttachmentError="@attachmentError"
                            IsReadingAttachments="isReadingAttachments" AttachmentInputVersion="attachmentInputVersion"
                            OnFilesSelected="ReadAttachmentsAsync" OnRemoveAttachment="RemoveAttachment"
-                           OnDraftChanged="SetDraft" PromptChanged="SetDraft" OnSlashCommand="ExecuteSlashCommand" OnSend="Send" OnStop="Stop" OnOpenFile="OpenFile" />
+                           OnDraftChanged="SetDraft" PromptChanged="SetDraft" OnSlashCommand="ExecuteSlashCommand" OnSend="Send" OnStop="Stop" OnStopGroup="StopGroup" HasComparisonGroup="@HasComparisonGroup" OnOpenFile="OpenFile" />
             @if (previewLink is not null && previewProject == DiffProjectPath)
             {
                 <FilePreviewDrawer @key="(previewProject, previewLink)" ProjectPath="@previewProject"
@@ -61,10 +109,12 @@
         else if (page == "projects") { <ProjectWorkspace Projects="projects" Selected="selectedProject" OnSelect="SelectProject" OnAdd="AddProject" OnRemove="RemoveProject" /> }
         else if (page == "providers") { <ProviderWorkspace Providers="providers" OnSave="SaveProvider" /> }
         else if (page == "plugins") { <PluginWorkspace @bind-ActiveTab="pluginTab" Servers="mcpServers" OnSaveMcp="SaveMcp" ProjectPath="@DiffProjectPath" Busy="isRunning" OnSelectSkill="SelectSkill" /> }
-        else if (page == "settings") { <SettingsWorkspace CurrentSettings="settings" OnSave="SaveSettings" /> }
+        else if (page == "settings") { <SettingsWorkspace LegacyCodexPath="@settings.CodexExecutablePath" Providers="providers" AgentProviders="agentProviders" OnSaveAgentProvider="SaveAgentProvider" /> }
         else { <div class="page-placeholder"><div class="placeholder-icon">@NavItems.FirstOrDefault(x => x.Key == page).Icon</div><h2>@PageTitle</h2><p>此工作区会在连接 Codex 后显示真实执行状态、文件修改、命令输出和审批记录。</p><button class="primary" @onclick="@(() => Navigate("chat"))">进入工作区</button></div> }
     </main>
 </div>
+    }
+    </div>
 
 @if (showProjectDialog)
 {
@@ -79,6 +129,7 @@
     <div class="dialog-backdrop">
         <section class="workspace-dialog approval-dialog" role="alertdialog" aria-modal="true" aria-labelledby="command-approval-title">
             <h2 id="command-approval-title">审批命令</h2>
+            <p>Agent <strong>@approvalAgentKind.DisplayName()</strong></p>
             <p>工作目录 <code>@approvalRequest.WorkingDirectory</code></p>
             @if (!string.IsNullOrWhiteSpace(approvalRequest.Reason))
             {
@@ -93,15 +144,160 @@
         </section>
     </div>
 }
+@if (userInputRequest is { } inputRequest)
+{
+    <div class="dialog-backdrop">
+        <section class="workspace-dialog approval-dialog" role="dialog" aria-modal="true" aria-labelledby="agent-input-title">
+            <h2 id="agent-input-title">@inputRequest.AgentKind.DisplayName() 需要你的回答</h2>
+            <p>@inputRequest.Question</p>
+            @if (inputRequest.Options.Count > 0)
+            {
+                <div class="dialog-actions">
+                    @foreach (var option in inputRequest.Options)
+                    {
+                        <button type="button" class="secondary-button" @onclick="() => SubmitUserInput(option)">@option</button>
+                    }
+                </div>
+            }
+            @if (inputRequest.AllowFreeText)
+            {
+                <label>回答<input @bind="userInputDraft" @bind:event="oninput" /></label>
+                <div class="dialog-actions">
+                    <button type="button" class="ghost-button" @onclick="() => SubmitUserInput(null)">取消</button>
+                    <button type="button" class="primary" @onclick="() => SubmitUserInput(userInputDraft)" disabled="@string.IsNullOrWhiteSpace(userInputDraft)">提交回答</button>
+                </div>
+            }
+        </section>
+    </div>
+}
 @code {
     private readonly (string Key, string Label, string Icon)[] NavItems = [("chat", "工作区", "⌘"), ("plugins", "插件管理", "◇"), ("providers", "模型商管理", "⚙")];
-    private string page = "chat", pluginTab = "mcp", draft = "", selectedModel = "", streamingText = "", processingStatus = ""; private bool sidebarCollapsed, darkMode, isRunning, planMode; private readonly HashSet<Guid> expandedProjects = []; private IReadOnlyList<ProjectRecord> projects = []; private IReadOnlyList<ConversationRecord> conversations = []; private IReadOnlyList<ConversationMessage> messages = []; private IReadOnlyList<ProviderProfile> providers = []; private IReadOnlyList<McpServerRecord> mcpServers = []; private SkillInfo? draftSkill; private ProjectRecord? selectedProject; private ConversationRecord? selectedConversation; private RuntimeStatus runtime = new(false, false, "codex", null, "加载中"); private AppSettings settings = new("system", null, "gpt-5.1-codex", SandboxPolicy.WorkspaceWrite, ApprovalPolicy.OnRequest, null); private CancellationTokenSource? turnCancellation;
+    private string page = "chat", pluginTab = "mcp", draft = "", selectedModel = "", streamingText = "", processingStatus = ""; private bool sidebarCollapsed, darkMode, isRunning, planMode; private readonly HashSet<Guid> expandedProjects = []; private IReadOnlyList<ProjectRecord> projects = []; private IReadOnlyList<ConversationRecord> conversations = []; private IReadOnlyList<ConversationMessage> messages = []; private IReadOnlyList<ProviderProfile> providers = []; private IReadOnlyList<AgentProviderProfile> agentProviders = []; private IReadOnlyList<McpServerRecord> mcpServers = []; private SkillInfo? draftSkill; private ProjectRecord? selectedProject; private ConversationRecord? selectedConversation; private RuntimeStatus runtime = new(false, false, "codex", null, "加载中"); private AppSettings settings = new("system", null, "gpt-5.1-codex", SandboxPolicy.WorkspaceWrite, ApprovalPolicy.OnRequest, null);
+    private readonly HashSet<AgentKind> selectedAgentKinds = [AgentKind.Codex];
+    private readonly List<AgentTabView> comparisonTabs = [];
+    private readonly Dictionary<Guid, AgentTabRuntime> agentTabs = [];
+    private WorkspaceExecutionMode workspaceMode = WorkspaceExecutionMode.Direct;
+    private readonly Dictionary<Guid, AgentRunHandle> activeRuns = [];
+    private readonly Dictionary<Guid, CancellationTokenSource> runCancellations = [];
+    private Guid? SelectedComparisonGroupId
+    {
+        get
+        {
+            if (selectedConversation is not { } conversation
+                || !agentTabs.TryGetValue(conversation.Id, out var tab)
+                || tab.RunId is not { } runId
+                || !activeRuns.TryGetValue(runId, out var handle))
+                return null;
+            return handle.ComparisonGroupId;
+        }
+    }
+    private bool HasComparisonGroup => SelectedComparisonGroupId is { } groupId
+        && activeRuns.Values.Count(x => x.ComparisonGroupId == groupId) > 1;
+    private bool IsAgentActive(AgentRunState state) => state is AgentRunState.Queued or AgentRunState.Starting or AgentRunState.Running
+        or AgentRunState.WaitingForApproval or AgentRunState.WaitingForUserInput or AgentRunState.Stopping;
+
+
+
+    private void RefreshComparisonTabs()
+    {
+        comparisonTabs.Clear();
+        comparisonTabs.AddRange(agentTabs.Values.OrderBy(x => x.CreatedAt).Select(tab => new AgentTabView(
+            tab.Conversation.Id, tab.AgentKind, tab.Conversation.Title, tab.State,
+            selectedConversation?.Id == tab.Conversation.Id, tab.Error)));
+    }
+
+    private void SetAgentSelection((AgentKind Agent, bool Selected) selection)
+    {
+        if (!selection.Selected || (selectedAgentKinds.Count == 1 && selectedAgentKinds.Contains(selection.Agent))) return;
+        selectedAgentKinds.Clear();
+        selectedAgentKinds.Add(selection.Agent);
+        SelectModel(selectedConversation?.AgentKind == selection.Agent ? selectedConversation.Model : "");
+        StateHasChanged();
+    }
+    private void SetWorkspaceMode(WorkspaceExecutionMode mode)
+    {
+        workspaceMode = mode;
+        StateHasChanged();
+    }
+
+    private async Task SelectComparisonTab(Guid conversationId)
+    {
+        if (!agentTabs.TryGetValue(conversationId, out var tab))
+        {
+            var conversation = conversations.FirstOrDefault(x => x.Id == conversationId);
+            if (conversation is null) return;
+            tab = CreateAgentTab(conversation, await Repository.ListMessagesAsync(conversationId));
+            agentTabs[conversationId] = tab;
+        }
+
+        selectedConversation = tab.Conversation;
+        messages = tab.Messages;
+        selectedAgentKinds.Clear();
+        selectedAgentKinds.Add(tab.AgentKind);
+        RestoreComposer(tab.Conversation);
+        selectedProject = projects.FirstOrDefault(x => string.Equals(x.Path, tab.Conversation.ProjectPath, StringComparison.OrdinalIgnoreCase));
+        SyncActiveTab();
+        RefreshComparisonTabs();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task CloseComparisonTab(Guid conversationId)
+    {
+        if (!agentTabs.Remove(conversationId)) return;
+
+        if (selectedConversation?.Id == conversationId)
+        {
+            var replacement = agentTabs.Values.OrderByDescending(x => x.CreatedAt).FirstOrDefault();
+            if (replacement is null)
+            {
+                selectedConversation = null;
+                messages = [];
+                selectedAgentKinds.Clear();
+                selectedAgentKinds.Add(AgentKind.Codex);
+            }
+            else
+            {
+                selectedConversation = replacement.Conversation;
+                messages = replacement.Messages;
+                selectedAgentKinds.Clear();
+                selectedAgentKinds.Add(replacement.AgentKind);
+                RestoreComposer(replacement.Conversation);
+                selectedProject = projects.FirstOrDefault(x => string.Equals(
+                    x.Path, replacement.Conversation.ProjectPath, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        SyncActiveTab();
+        RefreshComparisonTabs();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void SyncActiveTab()
+    {
+        var active = selectedConversation is { } conversation && agentTabs.TryGetValue(conversation.Id, out var tab) ? tab : null;
+        isRunning = active is not null && IsAgentActive(active.State);
+        streamingText = isRunning ? active!.Output.ToString() : "";
+        processingStatus = isRunning ? active!.Status : "";
+    }
+
+    private AgentTabRuntime CreateAgentTab(ConversationRecord conversation, IReadOnlyList<ConversationMessage> history)
+    {
+        var tab = new AgentTabRuntime(conversation, history);
+        var active = activeRuns.Values.FirstOrDefault(x => x.Participant.ConversationId == conversation.Id);
+        if (active is not null)
+        {
+            tab.RunId = active.RunId;
+            tab.State = active.Snapshot.State;
+            tab.Error = active.Snapshot.Error;
+        }
+        return tab;
+    }
     private string PageTitle => page == "settings" ? "设置" : NavItems.FirstOrDefault(x => x.Key == page).Label;
     private bool showDiff;
     private string? previewLink, previewProject;
     private int diffRevision;
     private ElementReference diffToggle;
-    private string? DiffProjectPath => selectedConversation?.ProjectPath ?? selectedProject?.Path;
+    private string? DiffProjectPath => selectedConversation?.WorkingDirectory ?? selectedConversation?.ProjectPath ?? selectedProject?.Path;
 
     private Task ToggleDiff()
     {
@@ -119,14 +315,62 @@
     private ProjectRecord? editingProject; private ConversationRecord? editingSession;
     private string projectNameDraft = "", projectPathDraft = "", sessionNameDraft = "";
     private AgentTurnOptions turnOptions = new(SandboxPolicy.WorkspaceWrite, ApprovalPolicy.OnRequest);
-    private ProviderProfile? ActiveProvider => providers.FirstOrDefault(x => x.IsDefault) ?? providers.FirstOrDefault();
-    private string ProviderModel => ModelChoices.FirstOrDefault() ?? "";
-    private string ComposerModel => string.IsNullOrWhiteSpace(selectedModel) ? ProviderModel : selectedModel;
-    private bool SupportsMediumEffort => !ComposerModel.StartsWith("deepseek-v4.1", StringComparison.OrdinalIgnoreCase);
-    private IEnumerable<string> ModelChoices => ActiveProvider?.AvailableModels ?? [];
-    private string ModelDisplayName(string modelId) => ActiveProvider?.DisplayModel(modelId) ?? modelId;
+    private AgentKind ActiveAgentKind => selectedAgentKinds.FirstOrDefault();
+    private AgentProviderProfile? AgentProvider(AgentKind kind) => agentProviders.FirstOrDefault(x => x.AgentKind == kind && x.ModelProviderId != Guid.Empty)
+        ?? agentProviders.FirstOrDefault(x => x.AgentKind == kind);
+    private string ResolveAgentWorkingDirectory(AgentKind kind)
+        => AgentWorkingDirectoryResolver.Resolve(kind, AgentProvider(kind)?.WorkingDirectory,
+            settings.AgentWorkingDirectory, selectedProject?.Path,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    private string DisplayWorkingDirectory => selectedConversation?.WorkingDirectory
+        ?? ResolveAgentWorkingDirectory(ActiveAgentKind);
+    private ProviderProfile? ComposerProvider => providers.FirstOrDefault(p => p.Id == AgentProvider(ActiveAgentKind)?.ModelProviderId);
+    private IEnumerable<string> ModelChoices => ComposerProvider?.AvailableModels ?? [];
+    private string ComposerModel => ModelChoices.Contains(selectedModel, StringComparer.Ordinal)
+        ? selectedModel : ModelChoices.FirstOrDefault() ?? "";
+    private ReasoningMode ComposerReasoningMode => ComposerProvider?.ReasoningModeFor(ComposerModel) ?? ReasoningMode.Auto;
+    private string ModelDisplayName(string id) => ComposerProvider?.DisplayModel(id) ?? id;
 
-    protected override async Task OnInitializedAsync() { await Repository.InitializeAsync(); projects = await Repository.ListProjectsAsync(); conversations = await Repository.ListConversationsAsync(); providers = await Repository.ListProvidersAsync(); mcpServers = await Repository.ListMcpServersAsync(); settings = await Repository.GetSettingsAsync(); ApplyComposerDefaults(); await Agent.ConfigureAsync(settings.CodexExecutablePath, null); runtime = await Agent.GetStatusAsync(); if (conversations.Count > 0) await OpenConversation(conversations[0]); }
+    private bool initialized;
+    private string? initializationError;
+    protected override Task OnInitializedAsync() => InitializeAsync();
+    private async Task InitializeAsync()
+    {
+        initialized = false;
+        initializationError = null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var ct = timeout.Token;
+            await Repository.InitializeAsync(ct);
+            projects = await Repository.ListProjectsAsync(ct);
+            conversations = await Repository.ListConversationsAsync(cancellationToken: ct);
+            providers = await Repository.ListProvidersAsync(ct);
+            agentProviders = await Repository.ListAgentProvidersAsync(ct);
+            mcpServers = await Repository.ListMcpServersAsync(ct);
+            settings = await Repository.GetSettingsAsync(ct);
+            var codexExecutable = AgentProvider(AgentKind.Codex) is { } codexProfile
+                ? codexProfile.ExecutablePath : settings.CodexExecutablePath;
+            await Agent.ConfigureAsync(codexExecutable, null, ct);
+            runtime = await Agent.GetStatusAsync(ct);
+            initialized = true;
+            if (conversations.Count > 0)
+            {
+                var startupKind = ActiveAgentKind;
+                var startupConversation = conversations.FirstOrDefault(x => x.AgentKind == startupKind) ?? conversations[0];
+                await OpenConversation(startupConversation);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            initializationError = "启动初始化超时。请检查本地数据库文件是否被其他 ParaWorkspace 进程占用，然后重试。";
+        }
+        catch (Exception exception)
+        {
+            initializationError = $"{exception.GetType().Name}: {exception.Message}";
+        }
+        await InvokeAsync(StateHasChanged);
+    }
     private void Navigate(string key) { page = key; if (key != "chat") { showDiff = false; previewLink = null; } }
     private void ToggleSidebar() => sidebarCollapsed = !sidebarCollapsed;
     private async Task ToggleTheme()
@@ -135,15 +379,26 @@
         settings = settings with { Theme = darkMode ? "dark" : "light" };
         await Repository.SaveSettingsAsync(settings);
     }
-    private async Task SaveSettings(AppSettings updated)
+    private async Task NewConversation()
     {
-        settings = updated;
-        await Repository.SaveSettingsAsync(settings);
-        ApplyComposerDefaults();
-        await Agent.ConfigureAsync(settings.CodexExecutablePath, null);
-        runtime = await Agent.GetStatusAsync();
+        ClearSkill();
+        if (selectedProject is null)
+        {
+            sendError = "请先在左侧项目中创建或选择项目。";
+            return;
+        }
+        var kind = ActiveAgentKind;
+        RestoreComposer(null);
+        selectedConversation = await Repository.CreateConversationAsync(selectedProject?.Path, ComposerModel, agentKind: kind,
+            isolationMode: workspaceMode, workingDirectory: ResolveAgentWorkingDirectory(kind));
+        conversations = await Repository.ListConversationsAsync(); messages = []; page = "chat";
+        selectedAgentKinds.Clear(); selectedAgentKinds.Add(kind);
+        isRunning = false;
+        streamingText = "";
+        processingStatus = "";
+        sendError = null;
+        RefreshComparisonTabs();
     }
-    private async Task NewConversation() { ClearSkill(); selectedConversation = await Repository.CreateConversationAsync(selectedProject?.Path, selectedModel); conversations = await Repository.ListConversationsAsync(); messages = []; page = "chat"; }
     private async Task NewConversationFor(ProjectRecord project) { selectedProject = project; expandedProjects.Add(project.Id); await NewConversation(); }
     private void OpenNewProjectDialog() { editingProject = null; projectNameDraft = ""; projectPathDraft = ""; showProjectDialog = true; }
     private void OpenEditProjectDialog(ProjectRecord project) { editingProject = project; projectNameDraft = project.Name; projectPathDraft = project.Path; showProjectDialog = true; }
@@ -154,12 +409,59 @@
     private void CloseSessionDialog() => showSessionDialog = false;
     private async Task SaveSessionDialog() { if (editingSession is null || string.IsNullOrWhiteSpace(sessionNameDraft)) return; await Repository.RenameConversationAsync(editingSession.Id, sessionNameDraft); conversations = await Repository.ListConversationsAsync(); showSessionDialog = false; }
     private async Task AddProject() { var path = await ProjectPicker.PickFolderAsync(); if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path)) { var defaultName = new DirectoryInfo(path).Name; var name = await Js.InvokeAsync<string?>("prompt", "输入项目名称", defaultName); selectedProject = await Repository.UpsertProjectAsync(path, string.IsNullOrWhiteSpace(name) ? defaultName : name); projects = await Repository.ListProjectsAsync(); expandedProjects.Add(selectedProject.Id); } }
-    private void SelectProject(ProjectRecord project) { selectedProject = project; expandedProjects.Add(project.Id); page = "chat"; }
+    private async Task SelectProject(ProjectRecord project) => await OpenProjectDefaultConversationAsync(project);
     private bool IsProjectExpanded(ProjectRecord project) => expandedProjects.Contains(project.Id);
     private void ToggleProject(ProjectRecord project) { if (!expandedProjects.Add(project.Id)) expandedProjects.Remove(project.Id); }
-    private void ToggleProjectFromHeader(ProjectRecord project) { selectedProject = project; page = "chat"; ToggleProject(project); }
+    private async Task ToggleProjectFromHeader(ProjectRecord project)
+    {
+        selectedProject = project;
+        page = "chat";
+        if (!expandedProjects.Add(project.Id))
+        {
+            expandedProjects.Remove(project.Id);
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+        await OpenProjectDefaultConversationAsync(project);
+    }
+
+    private IEnumerable<ConversationRecord> ProjectConversations(ProjectRecord project, AgentKind kind) => conversations
+        .Where(x => string.Equals(x.ProjectPath, project.Path, StringComparison.OrdinalIgnoreCase) && x.AgentKind == kind)
+        .OrderByDescending(x => x.UpdatedAt);
+
+    private async Task OpenProjectDefaultConversationAsync(ProjectRecord project)
+    {
+        selectedProject = project;
+        expandedProjects.Add(project.Id);
+        var kind = ActiveAgentKind;
+        var conversation = ProjectConversations(project, kind).FirstOrDefault();
+        if (conversation is not null)
+        {
+            await OpenConversation(conversation);
+            return;
+        }
+
+        selectedConversation = null;
+        messages = [];
+        selectedAgentKinds.Clear();
+        selectedAgentKinds.Add(kind);
+        RestoreComposer(null);
+        SyncActiveTab();
+        RefreshComparisonTabs();
+        await InvokeAsync(StateHasChanged);
+    }
     private async Task RemoveProject(ProjectRecord project) { await Repository.RemoveProjectAsync(project.Id); projects = await Repository.ListProjectsAsync(); if (selectedProject?.Id == project.Id) selectedProject = null; }
-    private async Task OpenConversation(ConversationRecord conversation) { ClearSkill(); selectedConversation = conversation; messages = await Repository.ListMessagesAsync(conversation.Id); page = "chat"; }
+    private async Task OpenConversation(ConversationRecord conversation)
+    {
+        ClearSkill(); selectedConversation = conversation; messages = await Repository.ListMessagesAsync(conversation.Id); page = "chat";
+        selectedProject = projects.FirstOrDefault(x => string.Equals(x.Path, conversation.ProjectPath, StringComparison.OrdinalIgnoreCase));
+        if (selectedProject is not null) expandedProjects.Add(selectedProject.Id);
+        selectedAgentKinds.Clear(); selectedAgentKinds.Add(conversation.AgentKind);
+        RestoreComposer(conversation);
+        if (agentTabs.TryGetValue(conversation.Id, out var tab)) tab.Messages = messages;
+        else agentTabs[conversation.Id] = CreateAgentTab(conversation, messages);
+        SyncActiveTab(); RefreshComparisonTabs();
+    }
     private async Task DeleteConversation(ConversationRecord conversation) { await Repository.DeleteConversationAsync(conversation.Id); conversations = await Repository.ListConversationsAsync(); if (selectedConversation?.Id == conversation.Id) { selectedConversation = null; messages = []; } }
     private void SetDraft(string value) => draft = value;
     private async Task ExecuteSlashCommand(string command)
@@ -199,13 +501,18 @@
         isRunning = true;
         sendError = null;
         processingStatus = "正在调用 App Server 原生协议";
+        var commandConversationId = selectedConversation.Id;
         try
         {
-            var conversation = selectedConversation with { Model = selectedModel };
-            var workDir = conversation.ProjectPath ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (selectedConversation.AgentKind != ActiveAgentKind || string.IsNullOrEmpty(ComposerModel))
+                throw new InvalidOperationException("请先在当前会话使用所选 Agent 和模型发送一条消息。");
+            var conversation = selectedConversation with { Model = ComposerModel };
+            var workDir = conversation.WorkingDirectory ?? conversation.ProjectPath
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             using var cancellation = new CancellationTokenSource();
-            var session = await Agent.EnsureSessionAsync(conversation, workDir, cancellation.Token, turnOptions);
-            var result = await ExecuteNativeCommandAsync(command, argument, session, cancellation.Token);
+            var runtime = AgentRegistry.GetRequired(selectedAgentKinds.FirstOrDefault());
+            var session = await runtime.EnsureSessionAsync(conversation, workDir, cancellation.Token, turnOptions);
+            var result = await ExecuteNativeCommandAsync(runtime, command, argument, session, cancellation.Token);
             await Repository.SaveMessageAsync(new(Guid.NewGuid(), conversation.Id, ConversationRole.Assistant,
                 result.Message, DateTimeOffset.UtcNow, "native-command"));
             messages = await Repository.ListMessagesAsync(conversation.Id);
@@ -217,39 +524,44 @@
         }
         finally
         {
-            isRunning = false;
-            processingStatus = "";
+            if (selectedConversation?.Id == commandConversationId)
+            {
+                isRunning = false;
+                processingStatus = "";
+                SyncActiveTab();
+            }
             await InvokeAsync(StateHasChanged);
         }
     }
 
-    private Task<NativeCommandResult> ExecuteNativeCommandAsync(string command, string? argument,
+    private Task<NativeCommandResult> ExecuteNativeCommandAsync(IAgentRuntime runtime, string command, string? argument,
         AgentSession session, CancellationToken cancellationToken) => command switch
         {
-            "compact" => Agent.CompactAsync(session, cancellationToken),
-            "goal" => ExecuteGoalCommandAsync(session, argument, cancellationToken),
-            "reload-mcp" => Agent.ReloadMcpAsync(session, cancellationToken),
+            "compact" => runtime.CompactAsync(session, cancellationToken),
+            "goal" => ExecuteGoalCommandAsync(runtime, session, argument, cancellationToken),
+            "reload-mcp" => runtime.ReloadMcpAsync(session, cancellationToken),
             _ => Task.FromResult(new NativeCommandResult(false, $"未支持的原生命令：/{command}"))
         };
 
-    private Task<NativeCommandResult> ExecuteGoalCommandAsync(AgentSession session, string? argument, CancellationToken cancellationToken)
+    private Task<NativeCommandResult> ExecuteGoalCommandAsync(IAgentRuntime runtime, AgentSession session, string? argument, CancellationToken cancellationToken)
     {
         var value = argument?.Trim() ?? "";
         return value.ToLowerInvariant() switch
         {
-            "" => Agent.GetGoalAsync(session, cancellationToken),
-            "clear" => Agent.ClearGoalAsync(session, cancellationToken),
-            "pause" => Agent.SetGoalStatusAsync(session, true, cancellationToken),
-            "resume" => Agent.SetGoalStatusAsync(session, false, cancellationToken),
-            _ => Agent.SetGoalAsync(session, value, cancellationToken)
+            "" => runtime.GetGoalAsync(session, cancellationToken),
+            "clear" => runtime.ClearGoalAsync(session, cancellationToken),
+            "pause" => runtime.SetGoalStatusAsync(session, true, cancellationToken),
+            "resume" => runtime.SetGoalStatusAsync(session, false, cancellationToken),
+            _ => runtime.SetGoalAsync(session, value, cancellationToken)
         };
     }
     private void SelectSkill(SkillInfo skill) { if (!isRunning) { draftSkill = skill; Navigate("chat"); } }
     private void ClearSkill() => draftSkill = null;
     private void SelectModel(string model)
     {
-        selectedModel = model != ProviderModel && ModelChoices.Contains(model, StringComparer.Ordinal) ? model : "";
-        if (!SupportsMediumEffort && turnOptions.Effort == ReasoningEffort.Medium)
+        selectedModel = ModelChoices.Contains(model, StringComparer.Ordinal) ? model : "";
+        if (ComposerReasoningMode == ReasoningMode.ServiceDefault ||
+            (ComposerReasoningMode == ReasoningMode.LevelsWithoutMedium && turnOptions.Effort == ReasoningEffort.Medium))
             turnOptions = turnOptions with { Effort = ReasoningEffort.Default };
     }
     private string? sendError;
@@ -315,148 +627,444 @@
         attachmentError = null;
     }
 
-    private AgentSession? activeSession;
-    private readonly SemaphoreSlim approvalQueue = new(1, 1);
+    private readonly object approvalLock = new();
+    private readonly List<PendingApproval> pendingApprovals = [];
+    private PendingApproval? activeApproval;
     private AgentCommandApproval? commandApproval;
+    private AgentKind approvalAgentKind = AgentKind.Codex;
+    private AgentUserInputRequest? userInputRequest;
+    private TaskCompletionSource<string?>? userInputDecision;
+    private string userInputDraft = "";
     private TaskCompletionSource<CommandApprovalChoice>? approvalDecision;
     private enum CommandApprovalChoice { Decline, AllowOnce, AllowTurn }
+
+    private sealed class PendingApproval(AgentCommandApproval request, AgentKind agentKind, CancellationToken cancellationToken)
+    {
+        public AgentCommandApproval Request { get; } = request;
+        public AgentKind AgentKind { get; } = agentKind;
+        public CancellationToken CancellationToken { get; } = cancellationToken;
+        public TaskCompletionSource<CommandApprovalChoice> Decision { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
     private async Task Send()
     {
         if (isRunning || isReadingAttachments || (string.IsNullOrWhiteSpace(draft) && draftAttachments.Count == 0)) return;
 
+        if (string.IsNullOrEmpty(ComposerModel)) { sendError = $"请为 {ActiveAgentKind.DisplayName()} 绑定含可用模型的模型商。"; return; }
         var prompt = draft.Trim();
         var attachments = draftAttachments.ToArray();
         var skill = draftSkill;
         ClearSkill();
-        var model = selectedModel;
         var requestedOptions = planMode ? turnOptions with { PlanMode = true } : turnOptions;
         planMode = false;
         sendError = null;
         draft = "";
         draftAttachments.Clear();
         attachmentError = null;
-        isRunning = true;
-        streamingText = "";
-        processingStatus = "正在连接 Codex";
-        using var cancellation = new CancellationTokenSource();
-        turnCancellation = cancellation;
-        var assistantText = new System.Text.StringBuilder();
-        var allowAllCommands = false;
-
-        async Task<bool> ApproveCommandAsync(AgentCommandApproval request, CancellationToken ct)
-        {
-            await approvalQueue.WaitAsync(ct);
-            try
-            {
-                ct.ThrowIfCancellationRequested();
-                if (allowAllCommands) return true;
-
-                var choice = await PromptCommandApprovalAsync(request, ct);
-                ct.ThrowIfCancellationRequested();
-                allowAllCommands = choice == CommandApprovalChoice.AllowTurn;
-                return choice != CommandApprovalChoice.Decline;
-            }
-            finally
-            {
-                approvalQueue.Release();
-            }
-        }
+        var cancellation = new CancellationTokenSource();
+        AgentDispatch? dispatch = null;
+        var backgroundConsumptionStarted = false;
 
         try
         {
-            if (selectedConversation is null) await NewConversation();
-            var conversation = selectedConversation! with { Model = model };
-            if (conversation.Title == "新建对话")
+            var selectedKind = selectedAgentKinds.FirstOrDefault();
+            var kinds = new[] { selectedKind };
+            var requestedModel = ComposerModel;
+            var requestedWorkspace = workspaceMode;
+            var binding = AgentProvider(selectedKind);
+            var selectedCurrent = selectedConversation;
+
+            var participants = new List<AgentParticipantRequest>(1);
+            var tabs = new List<AgentTabRuntime>(1);
+            var groupId = requestedWorkspace == WorkspaceExecutionMode.Worktree ? Guid.NewGuid() : (Guid?)null;
+            if (selectedProject is null)
+                throw new InvalidOperationException("请先在左侧项目中创建或选择项目，再开始 Agent 对话。");
+            var activeProject = selectedProject;
+            foreach (var kind in kinds)
             {
-                var title = prompt.Length == 0 ? attachments[0].Name : prompt;
-                if (title.Length > 28) title = title[..28] + "…";
-                await Repository.RenameConversationAsync(conversation.Id, title);
-                conversation = conversation with { Title = title };
-                if (selectedConversation?.Id == conversation.Id) selectedConversation = conversation;
-                conversations = await Repository.ListConversationsAsync();
+                var switchedAgent = selectedCurrent is not null
+                    && selectedCurrent!.AgentKind != kind
+                    && string.Equals(selectedCurrent.ProjectPath, activeProject.Path, StringComparison.OrdinalIgnoreCase);
+                var agentPrompt = switchedAgent
+                    ? await BuildAgentSwitchPromptAsync(selectedCurrent!.Id, prompt, cancellation.Token)
+                    : prompt;
+                var conversation = await GetOrCreateAgentConversationAsync(kind, requestedModel, binding, activeProject.Path,
+                    selectedCurrent, prompt, attachments, cancellation.Token);
+                if (requestedWorkspace == WorkspaceExecutionMode.Worktree && (conversation.IsolationMode != WorkspaceExecutionMode.Worktree || string.IsNullOrEmpty(conversation.WorktreeBranch)))
+                {
+                    var projectPath = conversation.ProjectPath ?? activeProject.Path;
+                    if (string.IsNullOrWhiteSpace(projectPath))
+                        throw new InvalidOperationException("Worktree 模式需要先选择 Git 项目目录。");
+                    var prepared = await WorkspaceExecution.PrepareAsync(new WorkspaceExecutionRequest(
+                        projectPath, requestedWorkspace, groupId ?? Guid.NewGuid(), kind), cancellation.Token);
+                    if (!prepared.Succeeded)
+                        throw new InvalidOperationException(prepared.Error ?? "无法准备 Worktree。");
+                    conversation = conversation with
+                    {
+                        WorkingDirectory = prepared.WorkingDirectory,
+                        IsolationMode = prepared.Mode,
+                        BaseCommitSha = prepared.BaseCommitSha,
+                        WorktreeBranch = prepared.BranchName
+                    };
+                    await Repository.SetConversationWorkspaceAsync(conversation.Id, prepared.WorkingDirectory, kind,
+                        prepared.Mode, prepared.BaseCommitSha, prepared.BranchName, cancellation.Token);
+                }
+                else if (requestedWorkspace == WorkspaceExecutionMode.Direct && conversation.IsolationMode != WorkspaceExecutionMode.Direct)
+                {
+                    conversation = conversation with { WorkingDirectory = activeProject.Path, IsolationMode = requestedWorkspace,
+                        BaseCommitSha = null, WorktreeBranch = null };
+                    await Repository.SetConversationWorkspaceAsync(conversation.Id, activeProject.Path, kind, requestedWorkspace,
+                        cancellationToken: cancellation.Token);
+                }
+                var attachmentNames = attachments.Length == 0 ? null
+                    : System.Text.Json.JsonSerializer.Serialize(attachments.Select(attachment => attachment.Name));
+                await Repository.SaveMessageAsync(new(Guid.NewGuid(), conversation.Id, ConversationRole.User,
+                    skill is null ? prompt : $"技能 · {skill.Name}\n{prompt}", DateTimeOffset.UtcNow,
+                    attachmentNames is null ? null : "attachments", attachmentNames), cancellation.Token);
+                var history = await Repository.ListMessagesAsync(conversation.Id, cancellation.Token);
+                var tab = agentTabs.TryGetValue(conversation.Id, out var existing)
+                    ? existing
+                    : new AgentTabRuntime(conversation, history);
+                tab.Conversation = conversation;
+                tab.Options = requestedOptions with { PlanMode = false };
+                tab.Messages = history;
+                tab.Output.Clear(); tab.Error = null; tab.Status = "排队中"; tab.State = AgentRunState.Queued;
+                agentTabs[conversation.Id] = tab;
+                tabs.Add(tab);
+                var workDir = conversation.WorkingDirectory ?? conversation.ProjectPath
+                    ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                participants.Add(new AgentParticipantRequest(
+                    conversation.Id, kind, conversation, workDir, agentPrompt, requestedOptions,
+                    Attachments: attachments, Skill: skill,
+                    ApproveCommand: CreateApprovalCallback(kind),
+                    RequestUserInput: PromptUserInputAsync));
             }
 
-            var attachmentNames = attachments.Length == 0 ? null
-                : System.Text.Json.JsonSerializer.Serialize(attachments.Select(attachment => attachment.Name));
-            await Repository.SaveMessageAsync(new(Guid.NewGuid(), conversation.Id, ConversationRole.User, skill is null ? prompt : $"技能 · {skill.Name}\n{prompt}", DateTimeOffset.UtcNow,
-                attachmentNames is null ? null : "attachments", attachmentNames));
-            var history = await Repository.ListMessagesAsync(conversation.Id);
-            if (selectedConversation?.Id == conversation.Id) messages = history;
+            conversations = await Repository.ListConversationsAsync(cancellationToken: cancellation.Token);
+            dispatch = RunCoordinator.Dispatch(new AgentDispatchRequest(participants, comparisonGroupId: groupId));
+            for (var index = 0; index < dispatch.Runs.Count; index++)
+            {
+                var handle = dispatch.Runs[index];
+                tabs[index].RunId = handle.RunId;
+                activeRuns[handle.RunId] = handle;
+                runCancellations[handle.RunId] = cancellation;
+            }
+
+            var activeTab = tabs.FirstOrDefault(x => selectedConversation?.Id == x.Conversation.Id) ?? tabs[0];
+            if (selectedConversation?.Id == selectedCurrent?.Id && selectedProject?.Id == activeProject.Id)
+            {
+                selectedConversation = activeTab.Conversation;
+                messages = activeTab.Messages;
+                selectedAgentKinds.Clear();
+                selectedAgentKinds.Add(activeTab.AgentKind);
+            }
+            RefreshComparisonTabs(); SyncActiveTab();
             await InvokeAsync(StateHasChanged);
 
-            var workDir = conversation.ProjectPath ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var session = await Agent.EnsureSessionAsync(conversation, workDir, cancellation.Token, requestedOptions);
-            activeSession = session;
-            if (contextUsageByConversation.TryGetValue(conversation.Id, out var previousUsage)
-                && previousUsage.ThreadId != session.CodexThreadId)
-                contextUsageByConversation.Remove(conversation.Id);
-
-            if (TryParseNativeSlash(prompt, out var nativeCommand, out var nativeArgument))
-            {
-                var nativeResult = await ExecuteNativeCommandAsync(nativeCommand, nativeArgument, session, cancellation.Token);
-                await Repository.SaveMessageAsync(new(Guid.NewGuid(), conversation.Id, ConversationRole.Assistant,
-                    nativeResult.Message, DateTimeOffset.UtcNow, "native-command"));
-                messages = await Repository.ListMessagesAsync(conversation.Id);
-                if (nativeResult.Succeeded) sendError = null;
-                else sendError = nativeResult.Message;
-                return;
-            }
-
-            await foreach (var evt in Agent.RunTurnAsync(session, prompt, cancellation.Token, ApproveCommandAsync, attachments, skill))
-            {
-                if (evt.Usage is { } usage)
-                {
-                    contextUsageByConversation[conversation.Id] = usage;
-                    if (selectedConversation?.Id == conversation.Id) await InvokeAsync(StateHasChanged);
-                    continue;
-                }
-                if (evt.Kind == AgentEventKind.Error) sendError = evt.Text ?? "Codex 本轮执行失败";
-                if (evt.Kind == AgentEventKind.TextDelta) assistantText.Append(evt.Text);
-
-                if (selectedConversation?.Id == conversation.Id)
-                {
-                    processingStatus = GetProcessingStatus(evt);
-                    streamingText = assistantText.ToString();
-                    await InvokeAsync(StateHasChanged);
-                }
-
-                if (evt.IsComplete || evt.Kind == AgentEventKind.Error) break;
-            }
-
-            if (assistantText.Length > 0)
-            {
-                var reply = new ConversationMessage(Guid.NewGuid(), conversation.Id, ConversationRole.Assistant,
-                    assistantText.ToString(), DateTimeOffset.UtcNow, AgentEventKind.TextDelta.ToString());
-                await Repository.SaveMessageAsync(reply);
-                if (selectedConversation?.Id == conversation.Id) messages = [.. history, reply];
-            }
+            backgroundConsumptionStarted = true;
+            _ = ConsumeDispatchAsync(dispatch, tabs, cancellation);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            sendError = $"Codex 执行失败：{ex.Message}";
+            sendError = $"Agent 执行失败：{ex.Message}";
         }
         finally
         {
-            isRunning = false;
-            diffRevision++;
-            streamingText = "";
-            processingStatus = "";
-            turnCancellation = null;
-            activeSession = null;
+            if (!backgroundConsumptionStarted)
+            {
+                cancellation.Dispose();
+                CleanupDispatch(dispatch);
+                SyncActiveTab();
+                diffRevision++;
+                RefreshComparisonTabs();
+                await InvokeAsync(StateHasChanged);
+            }
         }
     }
 
-    private async Task<CommandApprovalChoice> PromptCommandApprovalAsync(AgentCommandApproval request, CancellationToken ct)
+    private async Task ConsumeDispatchAsync(AgentDispatch dispatch, IReadOnlyList<AgentTabRuntime> tabs,
+        CancellationTokenSource cancellation)
     {
-        var decision = new TaskCompletionSource<CommandApprovalChoice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var consumers = dispatch.Runs.Select((handle, index) =>
+                ConsumeRunAsync(handle, tabs[index], cancellation.Token)).ToArray();
+            await Task.WhenAll(consumers);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            sendError = $"Agent 执行失败：{ex.Message}";
+        }
+        finally
+        {
+            cancellation.Dispose();
+            CleanupDispatch(dispatch);
+            SyncActiveTab();
+            diffRevision++;
+            RefreshComparisonTabs();
+            try { await InvokeAsync(StateHasChanged); }
+            catch (InvalidOperationException) { }
+        }
+    }
+
+    private void CleanupDispatch(AgentDispatch? dispatch)
+    {
+        if (dispatch is null) return;
+        foreach (var handle in dispatch.Runs)
+        {
+            activeRuns.Remove(handle.RunId);
+            if (runCancellations.Remove(handle.RunId, out var runCancellation))
+                runCancellation.Dispose();
+        }
+    }
+
+    private async Task<ConversationRecord> GetOrCreateAgentConversationAsync(AgentKind kind, string model,
+        AgentProviderProfile? profile, string projectPath, ConversationRecord? current, string prompt,
+        IReadOnlyList<AgentAttachment> attachments, CancellationToken cancellationToken)
+    {
+        ConversationRecord conversation;
+        if (current is { } currentConversation && string.Equals(current.ProjectPath, projectPath, StringComparison.OrdinalIgnoreCase))
+        {
+            if (currentConversation.AgentKind != kind)
+            {
+                await Repository.SetConversationAgentAsync(currentConversation.Id, kind, profile?.Id, profile?.ModelProviderId,
+                    model, resetNativeSession: true, cancellationToken);
+                conversation = currentConversation with
+                {
+                    AgentKind = kind,
+                    Model = model,
+                    AgentProfileId = profile?.Id,
+                    ModelProviderProfileId = profile?.ModelProviderId,
+                    CodexThreadId = null,
+                    NativeSessionId = null
+                };
+            }
+            else
+            {
+                if (currentConversation.Model != model || currentConversation.ModelProviderProfileId != profile?.ModelProviderId)
+                    await Repository.SetConversationAgentAsync(currentConversation.Id, kind, profile?.Id, profile?.ModelProviderId,
+                        model, resetNativeSession: false, cancellationToken);
+                conversation = currentConversation with { Model = model, AgentProfileId = profile?.Id, ModelProviderProfileId = profile?.ModelProviderId };
+            }
+        }
+        else
+        {
+            conversation = await Repository.CreateConversationAsync(projectPath, model, cancellationToken, kind,
+                agentProfileId: profile?.Id, modelProviderProfileId: profile?.ModelProviderId,
+                isolationMode: WorkspaceExecutionMode.Direct, workingDirectory: projectPath);
+        }
+        if (conversation.Title == "新建对话")
+        {
+            var title = prompt.Length == 0 ? attachments.FirstOrDefault()?.Name ?? "新建对话" : prompt;
+            if (title.Length > 28) title = title[..28] + "…";
+            await Repository.RenameConversationAsync(conversation.Id, title, cancellationToken);
+            conversation = conversation with { Title = title };
+        }
+        return conversation with { AgentKind = kind, Model = model };
+    }
+
+    private async Task<string> BuildAgentSwitchPromptAsync(Guid conversationId, string prompt, CancellationToken cancellationToken)
+    {
+        var history = await Repository.ListMessagesAsync(conversationId, cancellationToken);
+        var transcript = string.Join("\n\n", history
+            .Where(message => message.Role is ConversationRole.User or ConversationRole.Assistant)
+            .Select(message => $"{(message.Role == ConversationRole.User ? "用户" : "助手")}：{message.Content}"));
+        if (transcript.Length > 60_000) transcript = transcript[^60_000..];
+        return string.IsNullOrWhiteSpace(transcript)
+            ? prompt
+            : $"以下是当前会话已有上下文，请在此基础上继续处理。\n\n{transcript}\n\n当前请求：\n{prompt}";
+    }
+
+    private Func<AgentCommandApproval, CancellationToken, Task<bool>> CreateApprovalCallback(AgentKind kind)
+    {
+        var allowAll = false;
+        return async (request, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (allowAll) return true;
+            var choice = await PromptCommandApprovalAsync(request, kind, ct);
+            allowAll = choice == CommandApprovalChoice.AllowTurn;
+            return choice != CommandApprovalChoice.Decline;
+        };
+    }
+
+    private async Task ConsumeRunAsync(AgentRunHandle handle, AgentTabRuntime tab, CancellationToken cancellationToken)
+    {
+        await foreach (var runEvent in handle.ReadEventsAsync(CancellationToken.None))
+        {
+            tab.State = runEvent.State;
+            if (!handle.StopRequested && runEvent.Error is { Length: > 0 }) tab.Error = runEvent.Error;
+            if (runEvent.Event is { } evt)
+            {
+                tab.Status = GetProcessingStatus(evt);
+                if (evt.Kind == AgentEventKind.TextDelta && evt.Text is { } text) tab.Output.Append(text);
+                if (evt.Kind == AgentEventKind.Error && !handle.StopRequested)
+                {
+                    tab.Error = evt.Text ?? "Agent 执行失败";
+                    if (selectedConversation?.Id == tab.Conversation.Id)
+                        sendError = $"{tab.AgentKind.DisplayName()} 执行失败：{tab.Error}";
+                }
+                if (evt.Usage is { } usage)
+                {
+                    tab.Usage = usage;
+                    contextUsageByConversation[tab.Conversation.Id] = usage;
+                }
+            }
+            if (selectedConversation?.Id == tab.Conversation.Id)
+            {
+                messages = tab.Messages;
+                SyncActiveTab();
+            }
+            RefreshComparisonTabs();
+            await InvokeAsync(StateHasChanged);
+            // MAUI Blazor can coalesce consecutive renders when an engine
+            // emits several deltas in the same scheduler turn. Yield one
+            // frame after text updates so the user sees incremental output.
+            if (runEvent.Event?.Kind == AgentEventKind.TextDelta)
+                await Task.Delay(TimeSpan.FromMilliseconds(16));
+        }
+
+        await handle.Completion.ConfigureAwait(false);
+        var snapshot = handle.Snapshot;
+        tab.State = snapshot.State;
+        if (snapshot.State is AgentRunState.Cancelled or AgentRunState.StopUnconfirmed)
+            tab.Error = null;
+        else if (snapshot.Error is { Length: > 0 }) tab.Error = snapshot.Error;
+        if (snapshot.State == AgentRunState.Failed && !string.IsNullOrWhiteSpace(tab.Error)
+            && selectedConversation?.Id == tab.Conversation.Id)
+            sendError = $"{tab.AgentKind.DisplayName()} 执行失败：{tab.Error}";
+        if (tab.Output.Length > 0)
+        {
+            var reply = new ConversationMessage(Guid.NewGuid(), tab.Conversation.Id, ConversationRole.Assistant,
+                tab.Output.ToString(), DateTimeOffset.UtcNow, AgentEventKind.TextDelta.ToString());
+            await Repository.SaveMessageAsync(reply);
+            tab.Messages = [.. tab.Messages, reply];
+        }
+        tab.Output.Clear();
+        if (selectedConversation?.Id == tab.Conversation.Id)
+        {
+            messages = tab.Messages;
+            SyncActiveTab();
+        }
+        RefreshComparisonTabs();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task<CommandApprovalChoice> PromptCommandApprovalAsync(AgentCommandApproval request, AgentKind agentKind, CancellationToken ct)
+    {
+        var pending = new PendingApproval(request, agentKind, ct);
+        PendingApproval? next = null;
+        lock (approvalLock)
+        {
+            ct.ThrowIfCancellationRequested();
+            pendingApprovals.Add(pending);
+            if (activeApproval is null)
+            {
+                activeApproval = pending;
+                next = pending;
+            }
+        }
+
+        if (next is not null)
+            _ = ShowApprovalAsync(next);
+
+        try
+        {
+            return await pending.Decision.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            if (ct.IsCancellationRequested)
+            {
+                pending.Decision.TrySetCanceled(ct);
+                lock (approvalLock)
+                {
+                    if (!ReferenceEquals(activeApproval, pending))
+                    {
+                        pendingApprovals.Remove(pending);
+                    }
+                }
+            }
+        }
+    }
+
+    private async Task ShowApprovalAsync(PendingApproval pending)
+    {
+        try
+        {
+            await InvokeAsync(() =>
+            {
+                if (!ReferenceEquals(activeApproval, pending) || pending.CancellationToken.IsCancellationRequested) return;
+                commandApproval = pending.Request;
+                approvalAgentKind = pending.AgentKind;
+                approvalDecision = pending.Decision;
+                StateHasChanged();
+            });
+            await pending.Decision.Task.WaitAsync(pending.CancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            pending.Decision.TrySetCanceled(pending.CancellationToken);
+        }
+        catch (InvalidOperationException)
+        {
+            pending.Decision.TrySetCanceled();
+        }
+        finally
+        {
+            PendingApproval? next = null;
+            lock (approvalLock)
+            {
+                pendingApprovals.Remove(pending);
+                if (ReferenceEquals(activeApproval, pending)) activeApproval = null;
+                while (activeApproval is null && pendingApprovals.Count > 0)
+                {
+                    var candidate = pendingApprovals[0];
+                    pendingApprovals.RemoveAt(0);
+                    if (!candidate.CancellationToken.IsCancellationRequested)
+                    {
+                        activeApproval = candidate;
+                        next = candidate;
+                        break;
+                    }
+                    candidate.Decision.TrySetCanceled(candidate.CancellationToken);
+                }
+            }
+
+            try
+            {
+                await InvokeAsync(() =>
+                {
+                    if (ReferenceEquals(commandApproval, pending.Request))
+                    {
+                        commandApproval = null;
+                        approvalDecision = null;
+                        StateHasChanged();
+                    }
+                });
+            }
+            catch (InvalidOperationException)
+            {
+                // 组件已卸载，等待中的 Run 会通过其取消令牌退出。
+            }
+            if (next is not null)
+                _ = ShowApprovalAsync(next);
+        }
+    }
+
+    private async Task<string?> PromptUserInputAsync(AgentUserInputRequest request, CancellationToken ct)
+    {
+        var decision = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
             await InvokeAsync(() =>
             {
                 ct.ThrowIfCancellationRequested();
-                commandApproval = request;
-                approvalDecision = decision;
+                userInputRequest = request;
+                userInputDraft = "";
+                userInputDecision = decision;
                 StateHasChanged();
             });
             return await decision.Task.WaitAsync(ct);
@@ -465,18 +1073,24 @@
         {
             await InvokeAsync(() =>
             {
-                commandApproval = null;
-                approvalDecision = null;
+                userInputRequest = null;
+                userInputDecision = null;
+                userInputDraft = "";
                 StateHasChanged();
             });
         }
     }
+
+    private void SubmitUserInput(string? value) => userInputDecision?.TrySetResult(value);
+
     private static string GetProcessingStatus(AgentEvent evt) => evt.Kind switch
     {
         AgentEventKind.TextDelta => "正在生成回复",
         AgentEventKind.Command => "正在执行命令",
         AgentEventKind.FileChange => "正在修改文件",
         AgentEventKind.McpTool => "正在调用 MCP 工具",
+        AgentEventKind.Approval => "等待审批",
+        AgentEventKind.Status when evt.Name?.Contains("permission", StringComparison.OrdinalIgnoreCase) == true => "等待审批",
         AgentEventKind.Error => "执行出现错误",
         AgentEventKind.Completed => "已完成",
         _ when evt.Name?.Contains("tokenUsage", StringComparison.OrdinalIgnoreCase) == true => "正在整理上下文",
@@ -499,11 +1113,29 @@
     }
     private async Task Stop()
     {
-        if (turnCancellation is not { } cancellation) return;
-        var interrupt = activeSession is { } session ? Agent.InterruptAsync(session) : Task.CompletedTask;
-        cancellation.Cancel();
-        try { await interrupt; }
-        catch { }
+        var active = selectedConversation is { } conversation
+            ? agentTabs.GetValueOrDefault(conversation.Id)?.RunId
+            : null;
+        if (active is { } runId)
+        {
+            await RunCoordinator.StopAsync(runId);
+            if (runCancellations.TryGetValue(runId, out var cancellation)) cancellation.Cancel();
+        }
+        SyncActiveTab();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task StopGroup()
+    {
+        if (SelectedComparisonGroupId is { } groupId)
+        {
+            var groupRuns = activeRuns.Values.Where(x => x.ComparisonGroupId == groupId).ToArray();
+            await RunCoordinator.StopGroupAsync(groupId);
+            foreach (var handle in groupRuns)
+                if (runCancellations.TryGetValue(handle.RunId, out var cancellation)) cancellation.Cancel();
+        }
+        SyncActiveTab();
+        await InvokeAsync(StateHasChanged);
     }
     private void OpenFile(string link)
     {
@@ -518,18 +1150,30 @@
         previewProject = null;
         await Js.InvokeVoidAsync("paraWorkspaceFocusReplyLink");
     }
-    private void ApplyComposerDefaults()
+    private void RestoreComposer(ConversationRecord? conversation)
     {
-        turnOptions = new(settings.Sandbox, settings.Approval);
-        SelectModel("");
+        workspaceMode = conversation?.IsolationMode ?? WorkspaceExecutionMode.Direct;
+        turnOptions = conversation is not null && agentTabs.TryGetValue(conversation.Id, out var tab)
+            ? tab.Options : new(SandboxPolicy.WorkspaceWrite, ApprovalPolicy.OnRequest);
+        SelectModel(conversation?.Model ?? "");
     }
 
     private async Task SaveProvider(ProviderProfile provider)
     {
-        var previousProvider = ActiveProvider?.Id;
         await Repository.SaveProviderAsync(provider);
         providers = await Repository.ListProvidersAsync();
-        SelectModel(previousProvider == ActiveProvider?.Id ? selectedModel : "");
+        SelectModel(selectedModel);
+    }
+    private async Task SaveAgentProvider(AgentProviderProfile provider)
+    {
+        await Repository.SaveAgentProviderAsync(provider);
+        agentProviders = await Repository.ListAgentProvidersAsync();
+        if (ActiveAgentKind == provider.AgentKind) SelectModel(selectedModel);
+        if (provider.AgentKind == AgentKind.Codex)
+        {
+            await Agent.ConfigureAsync(provider.ExecutablePath, null);
+        }
+
     }
     private async Task<McpServerRecord> SaveMcp(McpServerRecord server)
     {
@@ -538,7 +1182,34 @@
         StateHasChanged();
         return mcpServers.Single(s => s.Id == server.Id);
     }
-    public ValueTask DisposeAsync() { turnCancellation?.Cancel(); return ValueTask.CompletedTask; }
+    public ValueTask DisposeAsync()
+    {
+        foreach (var cancellation in runCancellations.Values.Distinct()) cancellation.Cancel();
+        return ValueTask.CompletedTask;
+    }
+
+    private sealed class AgentTabRuntime
+    {
+        public AgentTabRuntime(ConversationRecord conversation, IReadOnlyList<ConversationMessage> messages)
+        {
+            Conversation = conversation;
+            Messages = messages;
+
+            CreatedAt = DateTimeOffset.UtcNow;
+        }
+
+        public ConversationRecord Conversation { get; set; }
+        public AgentKind AgentKind => Conversation.AgentKind;
+        public AgentTurnOptions Options { get; set; } = new(SandboxPolicy.WorkspaceWrite, ApprovalPolicy.OnRequest);
+        public IReadOnlyList<ConversationMessage> Messages { get; set; }
+        public System.Text.StringBuilder Output { get; } = new();
+        public AgentRunState State { get; set; } = AgentRunState.Succeeded;
+        public string Status { get; set; } = "";
+        public string? Error { get; set; }
+        public ContextUsage? Usage { get; set; }
+        public Guid? RunId { get; set; }
+        public DateTimeOffset CreatedAt { get; }
+    }
 }
 
 

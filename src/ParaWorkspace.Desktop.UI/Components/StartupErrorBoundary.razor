@@ -1,0 +1,23 @@
+@inherits Microsoft.AspNetCore.Components.Web.ErrorBoundary
+
+@if (startupException is null)
+{
+    @ChildContent
+}
+else
+{
+    <section class="startup-error" role="alert">
+        <h2>ParaWorkspace 页面启动失败</h2>
+        <pre>@startupException</pre>
+    </section>
+}
+
+@code {
+    private Exception? startupException;
+
+    protected override Task OnErrorAsync(Exception exception)
+    {
+        startupException = exception;
+        return InvokeAsync(StateHasChanged);
+    }
+}

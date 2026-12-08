@@ -1,6 +1,7 @@
 @using System.Globalization
 @inject ISecureCredentialStore Credentials
 @inject IProviderConnectionTester ProviderTester
+@inject IAnthropicConnectionTester AnthropicTester
 
 <section class="management-page">
     <div class="page-intro">
@@ -16,15 +17,7 @@
                     <button type="button" class="provider-row mcp-row @(editing?.Id == provider.Id ? "selected" : null)"
                             disabled="@busy" @onclick="() => OpenProvider(provider)">
                         <span><strong>@provider.Name</strong><small>@provider.AvailableModels.Count() 个模型</small></span>
-                        @if (provider.Id == ActiveProvider?.Id)
-                        {
-                            <span class="status-pill ok">使用中</span>
-                        }
                     </button>
-                    @if (provider.Id != ActiveProvider?.Id)
-                    {
-                        <button type="button" class="secondary-button" disabled="@busy" @onclick="() => ActivateAsync(provider)">设为当前</button>
-                    }
                 </div>
             }
             @if (Providers.Count == 0)
@@ -41,16 +34,17 @@
                 <div class="provider-model-heading">
                     <label for="provider-model-ids">模型 ID（每行一个）</label>
                     <button type="button" class="secondary-button" @onclick="FetchModelsAsync">读取模型</button>
-                    <button type="button" class="secondary-button" @onclick="TestModelAsync" disabled="@(SelectedDefaultModel.Length == 0)">测试模型</button>
+                    <button type="button" class="secondary-button" @onclick="TestModelAsync" disabled="@(TestModelId.Length == 0)">测试模型</button>
+                    <button type="button" class="secondary-button" @onclick="TestAnthropicModelAsync" disabled="@(TestModelId.Length == 0)">测试 Messages 接口</button>
                 </div>
                 <textarea id="provider-model-ids" rows="5" spellcheck="false" @bind="modelIds" @bind:event="oninput"></textarea>
                 @if (ModelChoices.Length > 0)
                 {
                     <section class="provider-model-mappings" aria-labelledby="provider-model-mapping-title">
-                        <h4 id="provider-model-mapping-title">模型名称映射</h4>
+                        <h4 id="provider-model-mapping-title">模型配置</h4>
                         <table>
                             <thead>
-                                <tr><th scope="col">模型 ID</th><th scope="col">显示名称</th><th scope="col" class="model-remove-cell" aria-label="操作"></th></tr>
+                                <tr><th scope="col">模型 ID</th><th scope="col">显示名称</th><th scope="col">推理兼容</th><th scope="col" class="model-remove-cell" aria-label="操作"></th></tr>
                             </thead>
                             <tbody>
                                 @foreach (var model in ModelChoices)
@@ -60,6 +54,16 @@
                                         <td><input maxlength="128" aria-label="@($"{model} 的显示名称")" placeholder="使用模型 ID"
                                                    value="@aliases.GetValueOrDefault(model)"
                                                    @oninput="args => aliases[model] = args.Value?.ToString() ?? string.Empty" /></td>
+                                        <td>
+                                            <select value="@modes.GetValueOrDefault(model)" aria-label="@($"{model} 推理兼容")"
+                                                    @onchange="e => modes[model] = Enum.Parse<ReasoningMode>(e.Value!.ToString()!)">
+                                                <option value="Auto">自动</option>
+                                                <option value="ServiceDefault">仅服务默认</option>
+                                                <option value="NamedLevels">标准档位</option>
+                                                <option value="LevelsWithoutMedium">低 / 高 / 极高</option>
+                                                <option value="TokenBudget">思考预算</option>
+                                            </select>
+                                        </td>
                                         <td class="model-remove-cell">
                                             <button type="button" class="model-remove" title="删除模型"
                                                     aria-label="@($"删除模型 {model}")" @onclick="() => RemoveModel(model)">×</button>
@@ -70,15 +74,14 @@
                         </table>
                     </section>
                 }
-                <label>默认模型
-                    <select value="@SelectedDefaultModel" @onchange="args => defaultModel = args.Value?.ToString() ?? string.Empty">
+                <label>连接测试模型
+                    <select value="@TestModelId" @onchange="args => testModel = args.Value?.ToString() ?? string.Empty">
                         @foreach (var model in ModelChoices)
                         {
                             <option value="@model" title="@model">@DisplayModel(model)</option>
                         }
                     </select>
                 </label>
-                <label>上下文窗口（Token）<input type="number" min="0" step="1" @bind="contextWindowText" placeholder="自动" /></label>
                 <button type="button" class="primary" @onclick="SaveAsync">保存模型商</button>
             </fieldset>
             @if (message is not null)
@@ -96,14 +99,15 @@
     private ProviderProfile? editing;
     private ProviderProfile? ActiveProvider => Providers.FirstOrDefault(provider => provider.IsDefault) ?? Providers.FirstOrDefault();
     private Guid draftId = Guid.NewGuid();
-    private string name = "", baseUrl = "", apiKey = "", modelIds = "", defaultModel = "", contextWindowText = "";
+    private string name = "", baseUrl = "", apiKey = "", modelIds = "", testModel = "";
     private string? message;
     private bool busy, hasError;
     private readonly Dictionary<string, string> aliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ReasoningMode> modes = new(StringComparer.Ordinal);
     private string[] ModelChoices => modelIds.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
         .Distinct(StringComparer.Ordinal).ToArray();
-    private string SelectedDefaultModel => ModelChoices.Contains(defaultModel, StringComparer.Ordinal)
-        ? defaultModel : ModelChoices.FirstOrDefault() ?? "";
+    private string TestModelId => ModelChoices.Contains(testModel, StringComparer.Ordinal)
+        ? testModel : ModelChoices.FirstOrDefault() ?? "";
     private string DisplayModel(string modelId) =>
         aliases.GetValueOrDefault(modelId)?.Trim() is { Length: > 0 } label ? label : modelId;
     private bool SameEndpoint => editing is not null
@@ -123,13 +127,14 @@
         apiKey = "";
         modelIds = string.Join(Environment.NewLine, provider.AvailableModels);
         aliases.Clear();
+        modes.Clear();
         foreach (var model in provider.AvailableModels)
         {
             if (provider.ModelAliases?.GetValueOrDefault(model) is { } label)
                 aliases[model] = label;
         }
-        defaultModel = provider.Model;
-        contextWindowText = provider.ContextWindow > 0 ? provider.ContextWindow.ToString(CultureInfo.InvariantCulture) : "";
+        foreach (var rule in provider.ReasoningModes ?? new Dictionary<string, ReasoningMode>()) modes[rule.Key] = rule.Value;
+        testModel = provider.Model;
         message = null;
     }
 
@@ -137,8 +142,9 @@
     {
         editing = null;
         draftId = Guid.NewGuid();
-        name = baseUrl = apiKey = modelIds = defaultModel = contextWindowText = "";
+        name = baseUrl = apiKey = modelIds = testModel = "";
         aliases.Clear();
+        modes.Clear();
         message = null;
     }
 
@@ -159,7 +165,15 @@
     {
         var key = string.IsNullOrWhiteSpace(apiKey) && SameEndpoint
             ? await ProviderCredentials.ReadAsync(Credentials, editing!) : apiKey;
-        var result = await ProviderTester.TestModelAsync(baseUrl.Trim(), SelectedDefaultModel, key);
+        var result = await ProviderTester.TestModelAsync(baseUrl.Trim(), TestModelId, key, mode: modes.GetValueOrDefault(TestModelId));
+        ShowMessage(result.Message, !result.Success);
+    });
+
+    private Task TestAnthropicModelAsync() => RunAsync(async () =>
+    {
+        var key = string.IsNullOrWhiteSpace(apiKey) && SameEndpoint
+            ? await ProviderCredentials.ReadAsync(Credentials, editing!) : apiKey;
+        var result = await AnthropicTester.TestModelAsync(baseUrl.Trim(), TestModelId, key, mode: modes.GetValueOrDefault(TestModelId));
         ShowMessage(result.Message, !result.Success);
     });
 
@@ -168,7 +182,7 @@
         var remaining = ModelChoices.Where(model => model != modelId).ToArray();
         modelIds = string.Join(Environment.NewLine, remaining);
         aliases.Remove(modelId);
-        defaultModel = SelectedDefaultModel;
+        testModel = TestModelId;
         message = null;
     }
 
@@ -192,20 +206,13 @@
             ShowMessage("显示名称最多 128 个字符，且不能包含控制字符。", true);
             return;
         }
-        var contextWindow = 0;
-        if (!string.IsNullOrWhiteSpace(contextWindowText) && !int.TryParse(contextWindowText,
-            NumberStyles.None, CultureInfo.InvariantCulture, out contextWindow))
-        {
-            ShowMessage("上下文窗口应为 0 或正整数。", true);
-            return;
-        }
-
         await RunAsync(async () =>
         {
-            var provider = new ProviderProfile(draftId, name.Trim(), baseUrl.Trim().TrimEnd('/'), SelectedDefaultModel,
-                editing?.ReasoningEffort ?? "medium", contextWindow, editing?.AutoCompact ?? true, editing?.RetryCount ?? 2,
+            var provider = new ProviderProfile(draftId, name.Trim(), baseUrl.Trim().TrimEnd('/'), models[0],
+                editing?.ReasoningEffort ?? "medium", editing?.ContextWindow ?? 0, editing?.AutoCompact ?? true, editing?.RetryCount ?? 2,
                 editing?.IdleTimeoutSeconds ?? 600, ActiveProvider is null || ActiveProvider.Id == draftId,
-                DateTimeOffset.UtcNow, models, displayNames);
+                DateTimeOffset.UtcNow, models, displayNames, models.Where(m => modes.GetValueOrDefault(m) != ReasoningMode.Auto)
+                    .ToDictionary(m => m, m => modes[m], StringComparer.Ordinal));
             if (editing is not null && !SameEndpoint)
                 await ProviderCredentials.ScopeLegacyAsync(Credentials, editing);
             if (!string.IsNullOrWhiteSpace(apiKey))
@@ -215,13 +222,6 @@
             ShowMessage("模型商已保存。");
         });
     }
-
-    private Task ActivateAsync(ProviderProfile provider) => RunAsync(async () =>
-    {
-        await OnSave.InvokeAsync(provider with { IsDefault = true });
-        OpenProvider(provider with { IsDefault = true });
-        ShowMessage("当前模型商已切换。");
-    });
 
     private async Task RunAsync(Func<Task> action)
     {

@@ -22,9 +22,28 @@ public static class ProviderCredentials
 
     private static string LegacyKey(Guid providerId) => $"provider:{providerId}:api-key";
 
-    private static string EndpointKey(ProviderProfile provider)
+    public static bool IsEndpointKey(string key)
+    {
+        var parts = key.Split(':');
+        return parts.Length == 4 && parts[0] == "provider" && Guid.TryParseExact(parts[1], "D", out _)
+            && parts[2].Length == 64 && parts[2].All(char.IsAsciiHexDigit) && parts[3] == "api-key";
+    }
+
+    internal static string EndpointKey(ProviderProfile provider)
     {
         var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(provider.BaseUrl.Trim().TrimEnd('/')));
         return $"provider:{provider.Id}:{Convert.ToHexString(fingerprint)}:api-key";
+    }
+
+    public static Task<string?> ReadAgentAsync(ISecureCredentialStore store, AgentProviderProfile provider, CancellationToken ct = default) =>
+        store.GetAsync(AgentKey(provider), ct);
+
+    public static Task SaveAgentAsync(ISecureCredentialStore store, AgentProviderProfile provider, string key, CancellationToken ct = default) =>
+        store.SetAsync(AgentKey(provider), key, ct);
+
+    private static string AgentKey(AgentProviderProfile provider)
+    {
+        var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(provider.BaseUrl.Trim().TrimEnd('/')));
+        return $"agent-provider:{provider.AgentKind}:{provider.Id}:{Convert.ToHexString(fingerprint)}:api-key";
     }
 }

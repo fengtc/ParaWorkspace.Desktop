@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ParaWorkspace.Desktop.HttpRelay/ParaWorkspace.Desktop.HttpRelay.csproj" />
+    <ProjectReference Include="../ParaWorkspace.Desktop.UI/ParaWorkspace.Desktop.UI.csproj" />
+    <ProjectReference Include="../ParaWorkspace.Desktop.Infrastructure/ParaWorkspace.Desktop.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

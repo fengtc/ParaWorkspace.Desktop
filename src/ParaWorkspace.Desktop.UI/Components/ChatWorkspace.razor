@@ -2,9 +2,29 @@
 @implements IDisposable
 
 <section class="chat-page">
+    @if (ComparisonTabs.Count > 0)
+    {
+        <nav class="comparison-tabs" aria-label="Agent 比较会话">
+            @foreach (var tab in ComparisonTabs)
+            {
+                <div class="comparison-tab @(tab.IsActive ? "active" : "")">
+                    <button type="button" class="comparison-tab-select" title="切换到 @tab.Title"
+                            @onclick="() => OnSelectComparisonTab.InvokeAsync(tab.ConversationId)">
+                        <span class="comparison-tab-content">
+                            <span class="comparison-tab-agent">@tab.AgentKind.DisplayName()</span>
+                            <strong>@tab.Title</strong>
+                            <small title="@tab.Error">@RunLabel(tab.State)@(string.IsNullOrWhiteSpace(tab.Error) ? "" : " · 错误")</small>
+                        </span>
+                    </button>
+                    <button type="button" class="comparison-tab-close" title="关闭标签页"
+                            aria-label="关闭 @tab.Title" @onclick="() => OnCloseComparisonTab.InvokeAsync(tab.ConversationId)">×</button>
+                </div>
+            }
+        </nav>
+    }
     <div class="chat-scroll" @ref="chatScroll">
         <div class="context-strip">
-            <span>工作目录</span><strong>@(Conversation is null ? Project?.Path ?? "未选择项目" : Conversation.ProjectPath ?? "未选择项目")</strong>
+            <span>工作目录</span><strong>@(WorkingDirectory ?? (Conversation is null ? Project?.Path : Conversation.WorkingDirectory ?? Conversation.ProjectPath) ?? "未选择项目")</strong>
         </div>
         @if (Messages.Count == 0 && !IsRunning)
         {
@@ -110,10 +130,42 @@
                            aria-label="添加附件" disabled="@(IsRunning || IsReadingAttachments || Attachments.Count >= AgentAttachment.MaxCount)" />
             </label>
             <div class="composer-options">
+                <details class="agent-picker" aria-label="选择 Agent">
+                    <summary title="@SelectedAgentsLabel">Agent（@SelectedAgentsLabel）</summary>
+                    <div class="agent-picker-menu">
+                        @foreach (var agent in AvailableAgents)
+                        {
+                            <label><input type="radio" name="chat-agent" checked="@SelectedAgents.Contains(agent)"
+                                          @onchange="() => OnAgentSelectionChanged.InvokeAsync((agent, true))"
+                                          disabled="@IsRunning" /> @agent</label>
+                        }
+                    </div>
+                </details>
+                <label class="composer-field workspace-mode-field chat-model-field">
+                    <span>模型</span>
+                    <select value="@SelectedModel" title="@SelectedModel" disabled="@(IsRunning || !ModelChoices.Any())"
+                            @onchange="e => SelectedModelChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty)">
+                        <button type="button"><selectedcontent></selectedcontent></button>
+                        @if (!ModelChoices.Any()) { <option value="">请配置模型商</option> }
+                        @foreach (var model in ModelChoices)
+                        {
+                            <option value="@model">@ModelDisplayName(model)</option>
+                        }
+                    </select>
+                </label>
+                <label class="composer-field workspace-mode-field">
+                    <span>工作区</span>
+                    <select @bind="WorkspaceModeValue" disabled="@IsRunning">
+                        <button type="button"><selectedcontent></selectedcontent></button>
+                        <option value="Direct">主目录</option>
+                        <option value="Worktree" title="从 Git 提交创建，未提交的修改保留在主目录">独立 Worktree</option>
+                    </select>
+                </label>
                 <div class="composer-group composer-permissions" role="group" aria-label="执行权限">
                     <label class="composer-field">
                         <span>沙箱</span>
                         <select class="@(TurnOptions.Sandbox == SandboxPolicy.FullAccess ? "full-access" : null)" @bind="Sandbox" disabled="@IsRunning">
+                            <button type="button"><selectedcontent></selectedcontent></button>
                             <option value="ReadOnly">只读</option>
                             <option value="WorkspaceWrite">工作区可写</option>
                             <option value="FullAccess">完全访问</option>
@@ -122,33 +174,21 @@
                     <label class="composer-field">
                         <span>审批</span>
                         <select @bind="Approval" disabled="@IsRunning">
+                            <button type="button"><selectedcontent></selectedcontent></button>
                             <option value="OnRequest">按需</option>
                             <option value="Always">非受信命令</option>
                             <option value="Never">从不</option>
                         </select>
                     </label>
                 </div>
-                <div class="composer-group composer-model" role="group" aria-label="模型配置">
-                    <label class="composer-field">
-                        <span>模型</span>
-                        <select title="@SelectedModel" @bind:get="SelectedModel" @bind:set="SelectedModelChanged.InvokeAsync"
-                                disabled="@(IsRunning || string.IsNullOrEmpty(SelectedModel))">
-                            @if (string.IsNullOrEmpty(SelectedModel))
-                            {
-                                <option value="">无可用模型</option>
-                            }
-                            @foreach (var model in ModelChoices)
-                            {
-                                <option value="@model" title="@model">@ModelDisplayName(model)</option>
-                            }
-                        </select>
-                    </label>
+                <div class="composer-group composer-model" role="group" aria-label="推理配置">
                     <label class="composer-field">
                         <span>推理</span>
-                        <select @bind="Effort" disabled="@IsRunning">
+                        <select @bind="Effort" disabled="@(IsRunning || ReasoningMode == ReasoningMode.ServiceDefault)">
+                            <button type="button"><selectedcontent></selectedcontent></button>
                             <option value="Default">默认</option>
                             <option value="Low">低</option>
-                            @if (SupportsMediumEffort)
+                            @if (ReasoningMode != ReasoningMode.LevelsWithoutMedium)
                             {
                                 <option value="Medium">中等</option>
                             }
@@ -160,10 +200,14 @@
             </div>
             <div class="composer-actions">
                 <ContextUsageBadge @key="Conversation?.Id" Usage="ContextUsage" />
+                @if (HasComparisonGroup)
+                {
+                    <button type="button" class="stop visible" @onclick="@(() => OnStopGroup.InvokeAsync())">停止本组</button>
+                }
                 <button type="button" class="stop @(IsRunning ? "visible" : "")" @onclick="@(() => OnStop.InvokeAsync())">■ 停止</button>
                 <button type="button" data-chat-send class="send"
-                        disabled="@(IsRunning || IsReadingAttachments || (string.IsNullOrWhiteSpace(Draft) && Attachments.Count == 0))"
-                        @onclick="@(() => OnSend.InvokeAsync())">发送 <span>↵</span></button>
+                        disabled="@(IsRunning || IsReadingAttachments || string.IsNullOrEmpty(SelectedModel) || (string.IsNullOrWhiteSpace(Draft) && Attachments.Count == 0))"
+                        @onclick="@(() => OnSend.InvokeAsync())">发送</button>
             </div>
         </div>
     </div>
@@ -171,7 +215,15 @@
 
 @code {
     [Parameter] public ConversationRecord? Conversation { get; set; }
+    [Parameter] public IReadOnlyCollection<AgentKind> SelectedAgents { get; set; } = [AgentKind.Codex];
+    [Parameter] public EventCallback<(AgentKind Agent, bool Selected)> OnAgentSelectionChanged { get; set; }
+    [Parameter] public WorkspaceExecutionMode WorkspaceMode { get; set; } = WorkspaceExecutionMode.Direct;
+    [Parameter] public EventCallback<WorkspaceExecutionMode> WorkspaceModeChanged { get; set; }
+    [Parameter] public IReadOnlyList<AgentTabView> ComparisonTabs { get; set; } = [];
+    [Parameter] public EventCallback<Guid> OnSelectComparisonTab { get; set; }
+    [Parameter] public EventCallback<Guid> OnCloseComparisonTab { get; set; }
     [Parameter] public ProjectRecord? Project { get; set; }
+    [Parameter] public string? WorkingDirectory { get; set; }
     [Parameter, EditorRequired] public AgentTurnOptions TurnOptions { get; set; } = new(SandboxPolicy.WorkspaceWrite, ApprovalPolicy.OnRequest);
     [Parameter] public EventCallback<AgentTurnOptions> TurnOptionsChanged { get; set; }
     [Parameter] public IReadOnlyList<ConversationMessage> Messages { get; set; } = [];
@@ -180,7 +232,7 @@
     [Parameter] public EventCallback<string> SelectedModelChanged { get; set; }
     [Parameter] public IEnumerable<string> ModelChoices { get; set; } = [];
     [Parameter] public Func<string, string> ModelDisplayName { get; set; } = modelId => modelId;
-    [Parameter] public bool SupportsMediumEffort { get; set; } = true;
+    [Parameter] public ReasoningMode ReasoningMode { get; set; }
     [Parameter] public string StreamingText { get; set; } = "";
     [Parameter] public string ProcessingStatus { get; set; } = "";
     [Parameter] public bool IsRunning { get; set; }
@@ -196,6 +248,8 @@
     [Parameter] public EventCallback<string> OnDraftChanged { get; set; }
     [Parameter] public EventCallback OnSend { get; set; }
     [Parameter] public EventCallback OnStop { get; set; }
+    [Parameter] public EventCallback OnStopGroup { get; set; }
+    [Parameter] public bool HasComparisonGroup { get; set; }
     [Parameter] public EventCallback<string> OnOpenFile { get; set; }
     [Parameter] public EventCallback<string> PromptChanged { get; set; }
     [Parameter] public EventCallback<string> OnSlashCommand { get; set; }
@@ -206,6 +260,10 @@
     private bool renderedRunning;
     private DotNetObjectReference<ChatWorkspace>? replyLinks;
     private string DraftValue { get => Draft; set => _ = OnDraftChanged.InvokeAsync(value); }
+    private WorkspaceExecutionMode WorkspaceModeValue { get => WorkspaceMode; set => _ = WorkspaceModeChanged.InvokeAsync(value); }
+    private string SelectedAgentsLabel => SelectedAgents.Count == 0
+        ? "未选择"
+        : string.Join("、", SelectedAgents.OrderBy(agent => agent));
     private static readonly SlashCommand[] SlashCommands =
     [
         new("mcp", "打开 MCP 服务管理"),
@@ -223,6 +281,25 @@
     private bool ShowSlashCommands => !IsRunning && Draft.StartsWith('/') && !Draft.Contains('\n') && FilteredCommands.Any();
     private IEnumerable<SlashCommand> FilteredCommands => SlashCommands.Where(command =>
         string.IsNullOrWhiteSpace(SlashQuery) || command.Name.StartsWith(SlashQuery, StringComparison.OrdinalIgnoreCase));
+
+
+
+    private static readonly AgentKind[] AvailableAgents = [AgentKind.Codex, AgentKind.Claude];
+
+    private static string RunLabel(AgentRunState state) => state switch
+    {
+        AgentRunState.Queued => "排队",
+        AgentRunState.Starting => "启动",
+        AgentRunState.Running => "执行中",
+        AgentRunState.WaitingForApproval => "等待审批",
+        AgentRunState.WaitingForUserInput => "等待回答",
+        AgentRunState.Stopping => "停止中",
+        AgentRunState.Succeeded => "完成",
+        AgentRunState.Failed => "失败",
+        AgentRunState.Cancelled => "已取消",
+        AgentRunState.StopUnconfirmed => "停止未确认",
+        _ => state.ToString()
+    };
 
     private async Task SelectSlashCommand(SlashCommand command)
     {

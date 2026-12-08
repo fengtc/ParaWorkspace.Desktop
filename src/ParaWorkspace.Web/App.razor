@@ -1,0 +1,25 @@
+@page "/"
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@using ParaWorkspace.Desktop.UI.Components
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/" />
+    <title>ParaWorkspace</title>
+    <link rel="stylesheet" href="_content/ParaWorkspace.Desktop.UI/desktop.css" />
+    <link rel="stylesheet" href="web.css" />
+</head>
+<body class="web-host">
+    <nav class="web-controls" aria-label="主机连接">
+        <button id="web-menu" type="button" aria-expanded="false">项目与导航</button>
+        <form method="post" action="/logout"><AntiforgeryToken /><button>退出登录</button></form>
+    </nav>
+    <WorkspaceShell @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    <script src="_content/ParaWorkspace.Desktop.UI/chat.js"></script>
+    <script src="web.js"></script>
+    <script src="_framework/blazor.web.js"></script>
+</body>
+</html>

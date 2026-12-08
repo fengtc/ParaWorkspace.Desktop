@@ -15,38 +15,25 @@ public static class MauiProgram
 #endif
         builder.Services.AddDesktopInfrastructure(builder.Configuration);
         builder.Services.AddSingleton(new CodexRuntimeOptions());
-        builder.Services.AddSingleton(new CodexExecutableDiscovery(() =>
+        DesktopPlatform.Register(builder);
+        builder.Services.AddSingleton<CodexDesktopRuntime>();
+        builder.Services.AddSingleton(new MessagesRuntimeOptions());
+        builder.Services.AddSingleton<MessagesDesktopRuntime>();
+        builder.Services.AddSingleton<IAgentRuntime>(services => services.GetRequiredService<CodexDesktopRuntime>());
+        builder.Services.AddSingleton<AgentRuntimeRegistry>(services =>
         {
-            var bundled = Path.Combine(AppContext.BaseDirectory, "runtime", "codex.exe");
-            if (File.Exists(bundled)) return bundled;
-            var manager = new global::Windows.Management.Deployment.PackageManager();
-            var package = manager.FindPackagesForUser("", "OpenAI.Codex_2p2nqsd0c76g0")
-                .FirstOrDefault(p => !p.IsResourcePackage);
-            return package is null ? null : Path.Combine(package.InstalledLocation.Path, "app", "resources", "codex.exe");
-        }));
-        builder.Services.AddSingleton<IAgentRuntime, CodexDesktopRuntime>();
-        builder.Services.AddSingleton<ISecureCredentialStore, MauiSecureCredentialStore>();
-        builder.Services.AddSingleton<IProjectPicker, WindowsProjectPicker>();
+            var registry = new AgentRuntimeRegistry();
+            registry.Register(AgentKind.Codex, services.GetRequiredService<CodexDesktopRuntime>());
+            registry.Register(AgentKind.Claude, services.GetRequiredService<MessagesDesktopRuntime>());
+            return registry;
+        });
+        builder.Services.AddSingleton<AgentRunCoordinator>(services => new AgentRunCoordinator(
+            services.GetRequiredService<AgentRuntimeRegistry>(),
+            services.GetService<ParaWorkspace.Desktop.Infrastructure.IAgentPersistenceStore>(),
+            maxConcurrency: 3));
         return builder.Build();
     }
 
-}
-
-public sealed class WindowsProjectPicker : IProjectPicker
-{
-    public async Task<string?> PickFolderAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var picker = new Windows.Storage.Pickers.FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        var mauiWindow = Microsoft.Maui.Controls.Application.Current?.Windows.FirstOrDefault()
-            ?? throw new InvalidOperationException("桌面窗口尚未初始化");
-        if (mauiWindow.Handler?.PlatformView is not Microsoft.UI.Xaml.Window nativeWindow)
-            throw new InvalidOperationException("无法取得 Windows 原生窗口句柄");
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(nativeWindow));
-        var folder = await picker.PickSingleFolderAsync();
-        return folder?.Path;
-    }
 }
 
 public sealed class MauiSecureCredentialStore : ISecureCredentialStore

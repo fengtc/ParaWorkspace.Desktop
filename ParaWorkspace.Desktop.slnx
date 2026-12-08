@@ -1,7 +1,9 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/ParaWorkspace.Web/ParaWorkspace.Web.csproj" />
     <Project Path="src/ParaWorkspace.Desktop.Core/ParaWorkspace.Desktop.Core.csproj" />
     <Project Path="src/ParaWorkspace.Desktop.Infrastructure/ParaWorkspace.Desktop.Infrastructure.csproj" />
+    <Project Path="src/ParaWorkspace.Desktop.HttpRelay/ParaWorkspace.Desktop.HttpRelay.csproj" />
     <Project Path="src/ParaWorkspace.Desktop.Agent/ParaWorkspace.Desktop.Agent.csproj" />
     <Project Path="src/ParaWorkspace.Desktop.UI/ParaWorkspace.Desktop.UI.csproj" />
     <Project Path="src/ParaWorkspace.Desktop.Maui/ParaWorkspace.Desktop.Maui.csproj" />

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ParaWorkspace.Desktop.Tests" />
     <ProjectReference Include="..\ParaWorkspace.Desktop.Core\ParaWorkspace.Desktop.Core.csproj" />
     <ProjectReference Include="..\ParaWorkspace.Desktop.Infrastructure\ParaWorkspace.Desktop.Infrastructure.csproj" />
     <ProjectReference Include="..\..\.dependencies\codex-sdk-csharp\src\CodexSdk.AppServer\CodexSdk.AppServer.csproj" />

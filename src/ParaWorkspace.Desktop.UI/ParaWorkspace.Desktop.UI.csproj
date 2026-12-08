@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework><EnableDefaultCssItems>false</EnableDefaultCssItems></PropertyGroup>
-  <ItemGroup><ProjectReference Include="..\ParaWorkspace.Desktop.Core\ParaWorkspace.Desktop.Core.csproj" /><PackageReference Include="Microsoft.AspNetCore.Components.Web" /><PackageReference Include="Markdig" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="..\ParaWorkspace.Desktop.Core\ParaWorkspace.Desktop.Core.csproj" /><ProjectReference Include="..\ParaWorkspace.Desktop.Agent\ParaWorkspace.Desktop.Agent.csproj" /><PackageReference Include="Microsoft.AspNetCore.Components.Web" /><PackageReference Include="Markdig" /></ItemGroup>
 </Project>

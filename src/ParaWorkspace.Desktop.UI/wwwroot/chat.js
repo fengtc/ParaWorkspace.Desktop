@@ -1,6 +1,12 @@
 const chatScrollState = new WeakMap();
 let lastReplyFileLink;
 
+document.addEventListener("click", event => {
+    document.querySelectorAll(".agent-picker[open]").forEach(picker => {
+        if (!picker.contains(event.target)) picker.removeAttribute("open");
+    });
+});
+
 window.paraWorkspaceBindReplyLinks = (pane, callback) => {
     const openFile = event => {
         const anchor = event.target.closest(".from-agent .message-body a[href]");
